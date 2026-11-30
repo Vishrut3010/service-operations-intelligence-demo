@@ -14,7 +14,8 @@ matplotlib.use("Agg")
 from service_ops_engine_v3 import (
     analyze_reports, parse_report, make_management_png, make_priority_png, scope_analysis,
     make_branch_summary_png, make_group_heatmap_png, make_top_pending_heatmap_png,
-    make_sa_productivity_png,
+    make_sa_productivity_png, build_group_table, drilldown_calls, AGE_THRESHOLDS, EXEC_ALIASES,
+    FRANCHISE_ALIASES, find_col, clean_text,
 )
 
 import service_ops_engine_v3 as _engine_module
@@ -583,6 +584,7 @@ REPORT_LABELS = {
     "management": "Management Summary",
     "priority": "Oldest Pending Calls",
     "sa": "SA Productivity",
+    "drill": "Interactive Drill-down",
 }
 
 
@@ -600,6 +602,75 @@ def _build_report_png(key: str, va: dict, show_coverage: bool) -> bytes:
     return make_group_heatmap_png(va, key, show_coverage=show_coverage)
 
 
+
+_DIALOG = getattr(st, "dialog", None) or getattr(st, "experimental_dialog", None)
+
+
+def _show_calls_popup(title: str, calls: pd.DataFrame, group: str, key: str) -> None:
+    """Pop-up with every detail of the clicked calls, plus a notepad-style view of a single call."""
+    def body() -> None:
+        st.caption(f"{len(calls):,} call(s) · oldest first")
+        hide_aliases = EXEC_ALIASES if group == "executive" else FRANCHISE_ALIASES
+        hide = find_col(calls, hide_aliases)           # the row you clicked already tells you this one
+        table = calls.drop(columns=[hide]) if hide else calls.copy()
+        keep = [c for c in table.columns if table[c].map(clean_text).ne("").any()]
+        table = table[keep].map(clean_text) if hasattr(table, "map") else table[keep].applymap(clean_text)
+        st.dataframe(table, use_container_width=True, hide_index=True)
+        st.download_button("↓ Download these calls (CSV)", table.to_csv(index=False).encode("utf-8"),
+                           file_name="calls.csv", mime="text/csv", key=f"{key}_csv")
+        ticket_col = find_col(calls, ["Ticket No", "TicketNo", "Ticket Number"])
+        if ticket_col and not calls.empty:
+            tickets = [clean_text(v) for v in calls[ticket_col].tolist()]
+            chosen = st.selectbox("Open one call as a note", tickets, key=f"{key}_pick")
+            row = calls.loc[calls[ticket_col].map(clean_text) == chosen].iloc[0]
+            lines = [f"{str(col):<26}: {clean_text(val)}" for col, val in row.items() if clean_text(val)]
+            st.text_area("Call note", "\n".join(lines), height=340, key=f"{key}_note_{chosen}", disabled=True)
+
+    if _DIALOG is None:                                 # very old Streamlit: show inline instead
+        st.subheader(title)
+        body()
+        return
+    try:
+        _DIALOG(title, width="large")(body)()
+    except TypeError:
+        _DIALOG(title)(body)()
+
+
+def render_drilldown(va: dict, view_key: str, name_suffix: str) -> None:
+    """Click any number to see the calls behind it."""
+    mode = va.get("scope_mode", "branch")
+    if mode == "franchise":
+        group = "executive"
+    elif mode == "executive":
+        group = "franchise"
+    else:
+        choice = st.radio("Group by", ["Executive", "Franchise"], horizontal=True,
+                          key=f"drill_group_{view_key}_{name_suffix}")
+        group = choice.lower()
+    table = build_group_table(va, group)
+    name = "Executive" if group == "executive" else "Franchise"
+    st.caption("Click any number to open the calls behind it. Total Pending adds the four age columns, so one call "
+               "can be counted in several columns - the pop-up shows how many times each call is counted.")
+    widths = [2.6, 1, 1, 1, 1, 1.4]
+    heads = [name] + [f">{t} Days" for _, t in AGE_THRESHOLDS] + ["Total Pending"]
+    for col, head in zip(st.columns(widths), heads):
+        col.markdown(f"**{head}**")
+    rows = list(table["rows"]) + [table["total"]]
+    for i, r in enumerate(rows):
+        is_total = i == len(rows) - 1
+        label_filter = None if is_total else r["label"]
+        cols = st.columns(widths)
+        cols[0].markdown(f"**{r['label']}**" if is_total else r["label"])
+        cells = [(k, t) for k, t in AGE_THRESHOLDS] + [("pending", None)]
+        for j, (k, threshold) in enumerate(cells):
+            value = int(r.get(k, 0) or 0)
+            key = f"dd_{view_key}_{name_suffix}_{group}_{i}_{k}"
+            if cols[j + 1].button(f"{value:,}", key=key, disabled=value == 0, use_container_width=True):
+                calls = drilldown_calls(va, group, label_filter, threshold)
+                what = "Total Pending" if threshold is None else f"older than {threshold} days"
+                _show_calls_popup(f"{r['label']} · {what}", calls, group, key)
+
+
 def render_outputs(view_analysis: dict, view_key: str, name_suffix: str = "") -> None:
     if view_analysis["current_unique_tickets"] <= 0:
         st.info("No active pending calls match this selection. Try another franchise or executive.")
@@ -611,6 +682,7 @@ def render_outputs(view_analysis: dict, view_key: str, name_suffix: str = "") ->
         options.insert(0, "executive")
     if mode in {"branch", "executive"}:
         options.insert(1 if "executive" in options else 0, "franchise")
+    options.append("drill")
     if mode == "franchise":
         options.append("sa")          # SA productivity lives only under the Franchise view
 
@@ -620,6 +692,9 @@ def render_outputs(view_analysis: dict, view_key: str, name_suffix: str = "") ->
     )
     pick = st.radio("Report", options, format_func=REPORT_LABELS.get, horizontal=True,
                     key=f"report_pick_{view_key}_{name_suffix}", label_visibility="collapsed")
+    if pick == "drill":
+        render_drilldown(view_analysis, view_key, name_suffix)
+        return
     show_coverage = st.checkbox("Include coverage column", value=False,
                                 key=f"show_cov_{view_key}_{name_suffix}")
 

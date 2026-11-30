@@ -2949,6 +2949,35 @@ def build_group_table(analysis: Dict[str, Any], group: str = "executive") -> Dic
             "closure_day": closure_day, "closure_source": closure_source}
 
 
+AGE_THRESHOLDS = [("a", AGED_A), ("b", AGED_B), ("c", AGED_C), ("d", AGED_D)]
+
+
+def drilldown_calls(analysis: Dict[str, Any], group: str, label: Optional[str] = None,
+                    threshold: Optional[int] = None) -> pd.DataFrame:
+    """Full call details behind one number of the group table.
+
+    label=None -> every group (Grand Total row); threshold=None -> the Total Pending cell.
+    A column cell lists calls older than its threshold; the Total Pending cell lists calls older than the
+    first threshold with 'Counted in columns' = how many age columns each call is counted in
+    (so that column adds up to Total Pending).
+    """
+    blank = "Not assigned" if group == "executive" else "Unspecified"
+    keyed = _keys(analysis["priorities"], group, blank)
+    if keyed is None or keyed.empty:
+        return pd.DataFrame()
+    days = pd.to_numeric(keyed["Days Old"], errors="coerce").fillna(0)
+    keyed = keyed.assign(__days=days)
+    if label is not None:
+        keyed = keyed.loc[keyed["__label"] == label]
+    cut = AGED_A if threshold is None else threshold
+    out = keyed.loc[keyed["__days"] > cut].copy()
+    if threshold is None:
+        out["Counted in columns"] = sum((out["__days"] > t).astype(int) for _, t in AGE_THRESHOLDS)
+    out = out.sort_values("__days", ascending=False, kind="stable")
+    out = out.drop(columns=[c for c in out.columns if str(c).startswith("__")])
+    return out.reset_index(drop=True)
+
+
 # --------------------------------------------------------------------------- drawing
 def _lerp(c1, c2, t):
     return tuple(int(round(a + (b - a) * t)) for a, b in zip(c1, c2))
