@@ -272,9 +272,11 @@ def get_ticket_col(df: pd.DataFrame) -> Optional[str]:
 # tickets stay in the active queue (7 tickets in the 3 Nov 2026 export). Set this flag
 # to True to restore the earlier exclusion; every view and export follows it.
 EXCLUDE_REWORK_ORDER = False
+# Exact (normalised) call-type names, same as the IFB Pending Call Bot's STD_EXCLUDE_TYPES:
+# COURTESY VISIT and DEALER DEFECTIVE REQUEST.
 _EXCLUDED_PENDING_CALL_TYPE_MARKERS = (
-    ("courtesy", "dealerdefective", "reworkorder") if EXCLUDE_REWORK_ORDER
-    else ("courtesy", "dealerdefective")
+    ("courtesyvisit", "dealerdefectiverequest", "reworkorder") if EXCLUDE_REWORK_ORDER
+    else ("courtesyvisit", "dealerdefectiverequest")
 )
 
 
@@ -285,9 +287,9 @@ def excluded_call_type_label() -> str:
 # Cancellation requests are recorded in Pending Reason in the standard CRM export,
 # not necessarily in Status. Match common wording variants after normalization.
 _EXCLUDED_PENDING_REASON_MARKERS = (
-    "cancellationrequest",
-    "requestforcancellation",
-    "reqforcancellation",
+    # Exact reasons from the IFB Pending Call Bot's STD_EXCLUDE_REASONS.
+    "requestsoftclosureverification",
+    "cancellationrequestverification",
 )
 # Negative Response and Request for Re-Allocation are retained in the active
 # pending population to match the approved branch pivot definition. The keys stay
@@ -304,7 +306,7 @@ def excluded_pending_call_type_mask(df: pd.DataFrame) -> pd.Series:
     if call_type_col is None:
         return pd.Series(False, index=df.index, dtype=bool)
     return df[call_type_col].map(
-        lambda value: any(marker in norm(value) for marker in _EXCLUDED_PENDING_CALL_TYPE_MARKERS)
+        lambda value: norm(value) in _EXCLUDED_PENDING_CALL_TYPE_MARKERS
     ).astype(bool)
 
 
@@ -314,9 +316,7 @@ def excluded_pending_reason_mask(df: pd.DataFrame) -> pd.Series:
     if reason_col is None:
         return pd.Series(False, index=df.index, dtype=bool)
     normalized = df[reason_col].map(norm)
-    return normalized.map(
-        lambda value: any(marker in value for marker in _EXCLUDED_PENDING_REASON_MARKERS)
-    ).astype(bool)
+    return normalized.map(lambda value: value in _EXCLUDED_PENDING_REASON_MARKERS).astype(bool)
 
 
 def excluded_pending_status_masks(df: pd.DataFrame) -> Dict[str, pd.Series]:
@@ -330,6 +330,43 @@ def excluded_pending_status_masks(df: pd.DataFrame) -> Dict[str, pd.Series]:
         name: normalized.map(lambda value, markers=markers: any(m in value for m in markers)).astype(bool)
         for name, markers in _EXCLUDED_PENDING_STATUS_MARKERS.items()
     }
+
+
+# Executives left out of every executive-wise report (same list as the IFB Pending Call Bot).
+# Matching ignores case, spaces and punctuation. Calls with no executive are left out too.
+EXCLUDE_EXECUTIVES = (
+    "Darma Raju E", "Dharmaraju", "Darmaraju",
+    "Dantuluri Jayanth Varma", "Jayanth",
+    "Tathastu", "Tathasthu", "Thathastu", "Thathasthu", "Thatastu",
+    "Kaveri", "Kavery", "Kaveeri",
+    "UNASSIGNED", "(no executive)",
+)
+EXECUTIVE_COLUMN_ALIASES = ["Service Executive Name", "Branch Exe Name", "Branch Executive Name", "Executive Name"]
+
+# Soft-closure / closure counts leave out these call types (bot's SOFT_EXCLUDE_TYPES), exact names.
+SOFT_EXCLUDE_MARKERS = ("courtesyvisit", "mandatorycalls", "mandatorycall")
+
+
+def is_excluded_executive(name: Any) -> bool:
+    """Same matching as the bot: ignore case/spaces/punctuation; entries of 6+ letters also match
+    when contained in the executive's name (or the reverse), which catches spelling variants.
+    A blank executive counts as UNASSIGNED and is excluded."""
+    k = norm(name) or "unassigned"
+    for entry in EXCLUDE_EXECUTIVES:
+        b = norm(entry)
+        if not b:
+            continue
+        if k == b or (len(b) >= 6 and b in k) or (len(k) >= 6 and k in b):
+            return True
+    return False
+
+
+def excluded_executive_mask(df: pd.DataFrame) -> pd.Series:
+    """True for rows whose executive is blank or excluded. No executive column -> nothing excluded."""
+    col = find_col(df, EXECUTIVE_COLUMN_ALIASES) if df is not None and not df.empty else None
+    if col is None:
+        return pd.Series(False, index=df.index if df is not None else [], dtype=bool)
+    return df[col].map(is_excluded_executive).astype(bool)
 
 
 def _ticket_ids_for_mask(df: pd.DataFrame, mask: pd.Series) -> set:
@@ -707,6 +744,12 @@ def active_pending_data(report: Dict[str, Any], reports: Optional[List[Dict[str,
     grouped = summarize_pending_rows(by_type)
     grouped_ticket_col = get_ticket_col(grouped)
     grouped_ids = {clean_text(v) for v in grouped[grouped_ticket_col].tolist() if clean_text(v)} if grouped_ticket_col else set()
+    # Excluded / unassigned executives are dropped at ticket level, like the bot's executive-wise reports.
+    excluded_executive_ids: set = set()
+    if grouped_ticket_col and not grouped.empty:
+        exec_mask = excluded_executive_mask(grouped)
+        excluded_executive_ids = {clean_text(v) for v in grouped.loc[exec_mask, grouped_ticket_col].tolist() if clean_text(v)}
+    excluded_executive_ids -= (excluded_call_type_ids | cancellation_request_ids)
     candidate_ids = grouped_ids - excluded_call_type_ids - cancellation_request_ids
 
     # Status values are retained as operational states; they do not remove tickets.
@@ -724,7 +767,7 @@ def active_pending_data(report: Dict[str, Any], reports: Optional[List[Dict[str,
     # Negative Response and Request for Re-Allocation are retained, so they are never
     # part of the exclusion set (the marker tuples are empty today; this keeps that true
     # even if markers are ever added for reporting).
-    excluded_ids = excluded_call_type_ids | cancellation_request_ids | soft_matched
+    excluded_ids = excluded_call_type_ids | cancellation_request_ids | soft_matched | excluded_executive_ids
     active_ids = raw_ticket_ids - excluded_ids
 
     active_grouped = grouped[grouped[grouped_ticket_col].map(clean_text).isin(active_ids)].copy().reset_index(drop=True) if grouped_ticket_col else grouped.copy()
@@ -740,6 +783,7 @@ def active_pending_data(report: Dict[str, Any], reports: Optional[List[Dict[str,
         "reallocation_tickets": len(reallocation_only),
         "excluded_call_type_tickets": len(excluded_call_type_ids),
         "cancellation_request_tickets": len(cancellation_request_ids),
+        "excluded_executive_tickets": len(excluded_executive_ids),
         "excluded_call_type_ids": excluded_call_type_ids,
         "cancellation_request_ids": cancellation_request_ids,
         "reallocation_ids": reallocation_only,
@@ -1066,6 +1110,8 @@ def analyze_reports(
     csat_report = _latest_by_type(reports, "customer_satisfaction", analysis_date, selected_report_orders)
     reg_report = _latest_by_type(reports, "calls_registered", analysis_date, selected_report_orders)
     csat = csat_report["df"].copy() if csat_report else pd.DataFrame()
+    if not csat.empty:
+        csat = csat.loc[~excluded_executive_mask(csat)].copy()
     registered = reg_report["df"].copy() if reg_report else pd.DataFrame()
 
     # If Calls Registered spans multiple days, report only the selected analysis date when booking date exists.
@@ -1511,7 +1557,9 @@ def _daily_completed_rows(df: pd.DataFrame, analysis_date: date) -> pd.DataFrame
         return out
     call_type_col = find_col(out, ["Call Type", "CallType"])
     if call_type_col:
-        out = out.loc[~excluded_pending_call_type_mask(out)].copy()
+        # Closures leave out Courtesy Visit and Mandatory Calls (not Dealer Defective).
+        drop = out[call_type_col].map(lambda v: norm(v) in SOFT_EXCLUDE_MARKERS)
+        out = out.loc[~drop].copy()
     if out.empty:
         return out
     # Preserve the timestamp calculated against the source rows after filtering.

@@ -11,6 +11,7 @@ import matplotlib
 matplotlib.use("Agg")
 
 from service_ops_engine_v3 import analyze_reports, parse_report, make_management_png, make_priority_png, scope_analysis
+from heatmap_reports import make_branch_summary_png, make_group_heatmap_png, make_top_pending_heatmap_png
 
 APP_TITLE = "Service Operations Intelligence"
 
@@ -579,11 +580,21 @@ def render_outputs(view_analysis: dict, view_key: str, name_suffix: str = "") ->
     image_cache = st.session_state.setdefault("_report_png_cache", {})
     try:
         if image_cache_key in image_cache:
-            priority_png, management_png = image_cache[image_cache_key]
+            priority_png, management_png, heat_pngs = image_cache[image_cache_key]
         else:
             priority_png = make_priority_png(view_analysis)
-            management_png = make_management_png(view_analysis)
-            image_cache[image_cache_key] = (priority_png, management_png)
+            # Branch view uses the cleaner table-based summary; franchise/executive views keep the original layout.
+            management_png = (make_branch_summary_png(view_analysis)
+                              if view_analysis.get("scope_mode", "branch") == "branch"
+                              else make_management_png(view_analysis))
+            # Heatmap-style reports: top pending calls + executive/franchise tables.
+            heat_mode = view_analysis.get("scope_mode", "branch")
+            heat_pngs = {"top": make_top_pending_heatmap_png(view_analysis)}
+            if heat_mode in {"branch", "franchise"}:
+                heat_pngs["executive"] = make_group_heatmap_png(view_analysis, "executive")
+            if heat_mode in {"branch", "executive"}:
+                heat_pngs["franchise"] = make_group_heatmap_png(view_analysis, "franchise")
+            image_cache[image_cache_key] = (priority_png, management_png, heat_pngs)
             # Avoid unbounded growth if many executives/franchises are selected.
             while len(image_cache) > 12:
                 image_cache.pop(next(iter(image_cache)))
@@ -615,6 +626,26 @@ def render_outputs(view_analysis: dict, view_key: str, name_suffix: str = "") ->
             type="primary",
             key=f"download_management_{view_key}_{name_suffix}",
         )
+
+    # Heatmap-format reports (red / yellow / green scale).
+    st.markdown("**Heatmap reports**")
+    heat_labels = {
+        "top": "↓  Top Pending Calls (Heatmap)",
+        "executive": "↓  Executive-wise Heatmap",
+        "franchise": "↓  Franchise-wise Heatmap",
+    }
+    heat_cols = st.columns(len(heat_pngs), gap="medium")
+    for col, (name, png) in zip(heat_cols, heat_pngs.items()):
+        with col:
+            st.download_button(
+                label=heat_labels[name],
+                data=png,
+                file_name=f"Heatmap_{name}_{view_key}{name_suffix}_{view_analysis['analysis_date'].isoformat()}.png",
+                mime="image/png",
+                use_container_width=True,
+                key=f"download_heat_{name}_{view_key}_{name_suffix}",
+            )
+            st.image(png, use_container_width=True)
 
 
 
