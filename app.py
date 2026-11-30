@@ -10,8 +10,10 @@ import streamlit as st
 import matplotlib
 matplotlib.use("Agg")
 
-from service_ops_engine_v3 import analyze_reports, parse_report, make_management_png, make_priority_png, scope_analysis
-from heatmap_reports import make_branch_summary_png, make_group_heatmap_png, make_top_pending_heatmap_png
+from service_ops_engine_v3 import (
+    analyze_reports, parse_report, make_management_png, make_priority_png, scope_analysis,
+    make_branch_summary_png, make_group_heatmap_png, make_top_pending_heatmap_png,
+)
 
 APP_TITLE = "Service Operations Intelligence"
 
@@ -565,93 +567,84 @@ def get_scoped_analysis(base_analysis: dict, scope_mode: str, selection: str = "
     return result
 
 
+REPORT_LABELS = {
+    "executive": "Executive-wise Heatmap",
+    "franchise": "Franchise-wise Heatmap",
+    "top": "Top Pending Calls (Heatmap)",
+    "management": "Management Summary",
+    "priority": "Oldest Pending Calls",
+}
+
+
+def _build_report_png(key: str, va: dict, show_coverage: bool) -> bytes:
+    if key == "priority":
+        return make_priority_png(va)
+    if key == "management":
+        if va.get("scope_mode", "branch") == "branch":
+            return make_branch_summary_png(va, show_coverage=show_coverage)
+        return make_management_png(va)
+    if key == "top":
+        return make_top_pending_heatmap_png(va)
+    return make_group_heatmap_png(va, key, show_coverage=show_coverage)
+
+
 def render_outputs(view_analysis: dict, view_key: str, name_suffix: str = "") -> None:
     if view_analysis["current_unique_tickets"] <= 0:
         st.info("No active pending calls match this selection. Try another franchise or executive.")
         return
 
-    # Images are expensive to draw and don't change when the user revisits the same
-    # uploaded dataset + view + selection. Keep a small session cache so view switching
-    # and repeated downloads don't regenerate both charts every time.
-    upload_fingerprint = st.session_state.get("_upload_fingerprint", "no_upload")
-    image_cache_key = (upload_fingerprint, view_key, name_suffix,
-                       str(view_analysis.get("analysis_date", "")),
-                       int(view_analysis.get("current_unique_tickets", 0)))
-    image_cache = st.session_state.setdefault("_report_png_cache", {})
-    try:
-        if image_cache_key in image_cache:
-            priority_png, management_png, heat_pngs = image_cache[image_cache_key]
-        else:
-            priority_png = make_priority_png(view_analysis)
-            # Branch view uses the cleaner table-based summary; franchise/executive views keep the original layout.
-            management_png = (make_branch_summary_png(view_analysis)
-                              if view_analysis.get("scope_mode", "branch") == "branch"
-                              else make_management_png(view_analysis))
-            # Heatmap-style reports: top pending calls + executive/franchise tables.
-            heat_mode = view_analysis.get("scope_mode", "branch")
-            heat_pngs = {"top": make_top_pending_heatmap_png(view_analysis)}
-            if heat_mode in {"branch", "franchise"}:
-                heat_pngs["executive"] = make_group_heatmap_png(view_analysis, "executive")
-            if heat_mode in {"branch", "executive"}:
-                heat_pngs["franchise"] = make_group_heatmap_png(view_analysis, "franchise")
-            image_cache[image_cache_key] = (priority_png, management_png, heat_pngs)
-            # Avoid unbounded growth if many executives/franchises are selected.
-            while len(image_cache) > 12:
-                image_cache.pop(next(iter(image_cache)))
-    except Exception as exc:
-        st.error(f"Could not generate this view. Details: {exc}")
-        return
+    mode = view_analysis.get("scope_mode", "branch")
+    options = ["top", "management", "priority"]
+    if mode in {"branch", "franchise"}:
+        options.insert(0, "executive")
+    if mode in {"branch", "executive"}:
+        options.insert(1 if "executive" in options else 0, "franchise")
+
     st.markdown(
-        '<div class="ready-line"><span class="ready-dot"></span> Your reports are ready to download</div>',
+        '<div class="ready-line"><span class="ready-dot"></span> Pick a report - it is drawn on demand (under a second)</div>',
         unsafe_allow_html=True,
     )
-    left, right = st.columns(2, gap="medium")
-    with left:
-        st.download_button(
-            label="↓  Oldest Pending Calls Photo",
-            data=priority_png,
-            file_name=f"Oldest_Pending_Calls_{view_key}{name_suffix}_{view_analysis['analysis_date'].isoformat()}.png",
-            mime="image/png",
-            use_container_width=True,
-            type="primary",
-            key=f"download_priority_{view_key}_{name_suffix}",
-        )
-    with right:
-        st.download_button(
-            label="↓  Management Summary Photo",
-            data=management_png,
-            file_name=f"Management_Summary_{view_key}{name_suffix}_{view_analysis['analysis_date'].isoformat()}.png",
-            mime="image/png",
-            use_container_width=True,
-            type="primary",
-            key=f"download_management_{view_key}_{name_suffix}",
-        )
+    pick = st.radio("Report", options, format_func=REPORT_LABELS.get, horizontal=True,
+                    key=f"report_pick_{view_key}_{name_suffix}", label_visibility="collapsed")
+    show_coverage = st.checkbox("Include coverage column", value=False,
+                                key=f"show_cov_{view_key}_{name_suffix}")
 
-    # Heatmap-format reports (red / yellow / green scale).
-    st.markdown("**Heatmap reports**")
-    heat_labels = {
-        "top": "↓  Top Pending Calls (Heatmap)",
-        "executive": "↓  Executive-wise Heatmap",
-        "franchise": "↓  Franchise-wise Heatmap",
-    }
-    heat_cols = st.columns(len(heat_pngs), gap="medium")
-    for col, (name, png) in zip(heat_cols, heat_pngs.items()):
-        with col:
-            st.download_button(
-                label=heat_labels[name],
-                data=png,
-                file_name=f"Heatmap_{name}_{view_key}{name_suffix}_{view_analysis['analysis_date'].isoformat()}.png",
-                mime="image/png",
-                use_container_width=True,
-                key=f"download_heat_{name}_{view_key}_{name_suffix}",
-            )
-            st.image(png, use_container_width=True)
+    # Only the picked image is drawn; each one is cached for the session so revisits are instant.
+    upload_fingerprint = st.session_state.get("_upload_fingerprint", "no_upload")
+    cache_key = (upload_fingerprint, view_key, name_suffix, str(view_analysis.get("analysis_date", "")),
+                 int(view_analysis.get("current_unique_tickets", 0)), pick, bool(show_coverage))
+    image_cache = st.session_state.setdefault("_report_png_cache", {})
+    try:
+        if cache_key not in image_cache:
+            image_cache[cache_key] = _build_report_png(pick, view_analysis, show_coverage)
+            while len(image_cache) > 40:
+                image_cache.pop(next(iter(image_cache)))
+        png = image_cache[cache_key]
+    except Exception as exc:
+        st.error(f"Could not draw {REPORT_LABELS[pick]} - {type(exc).__name__}: {exc}")
+        st.exception(exc)
+        # Never leave the page empty: fall back to the original management summary.
+        try:
+            png = make_management_png(view_analysis)
+            pick = "management"
+            st.info("Showing the basic Management Summary instead. Please send the error above so the heatmap can be fixed.")
+        except Exception as exc2:
+            st.error(f"The basic Management Summary also failed - {type(exc2).__name__}: {exc2}")
+            return
+
+    st.download_button(
+        label=f"↓  Download {REPORT_LABELS[pick]}",
+        data=png,
+        file_name=f"{pick}_{view_key}{name_suffix}_{view_analysis['analysis_date'].isoformat()}.png",
+        mime="image/png",
+        use_container_width=True,
+        type="primary",
+        key=f"download_{pick}_{view_key}_{name_suffix}",
+    )
+    st.image(png, use_container_width=True)
 
 
-
-# Detect report periods first, then automatically choose the most recent compatible report.
-# A user is asked to confirm only when multiple latest candidates cannot be ordered by a
-# reliable filename timestamp.
+# The latest file of each report type is picked automatically (no confirmation step).
 reports: list[dict] = []
 errors: list[str] = []
 base_analysis = None
@@ -672,39 +665,15 @@ if uploaded:
     upload_fingerprint = digest.hexdigest()
     st.session_state["_upload_fingerprint"] = upload_fingerprint
 
-    with st.spinner("Reading report dates and identifying the latest versions…"):
+    with st.spinner("Reading files…"):
         reports, errors = cached_parse_reports(file_items)
 
     pending_auto, pending_candidates, pending_ambiguous = latest_candidates_for_type(reports, "pending_calls")
     if pending_auto is not None:
         selected_pending = pending_auto
-        if pending_ambiguous:
-            with st.container(border=True):
-                st.warning("More than one Pending Calls file ends on the latest report date, and the export time is not reliable enough to order them. Choose the snapshot to use for the current backlog.")
-                order_options = [int(r["upload_order"]) for r in pending_candidates]
-                option_map = {int(r["upload_order"]): r for r in pending_candidates}
-                selected_order = st.selectbox(
-                    "Confirm current Pending Calls snapshot",
-                    options=order_options,
-                    index=order_options.index(int(pending_auto["upload_order"])),
-                    format_func=lambda order: report_choice_label(option_map[order]),
-                    key=f"period_pending_{upload_fingerprint[:10]}",
-                )
-                selected_pending = option_map[int(selected_order)]
-                report_selection_orders["pending_calls"] = int(selected_order)
-                period_ambiguities.append(("pending_calls", pending_candidates, int(selected_order)))
-        else:
-            report_selection_orders["pending_calls"] = int(selected_pending["upload_order"])
+        report_selection_orders["pending_calls"] = int(selected_pending["upload_order"])
 
         selected_analysis_date = report_period_end_date(selected_pending)
-        selected_snapshot_label = (
-            pd.Timestamp(selected_pending["snapshot_dt"]).strftime("%d %b %Y, %H:%M:%S")
-            if has_reliable_export_timestamp(selected_pending) else "export time not embedded"
-        )
-        st.caption(
-            f"Reporting period: {selected_analysis_date:%d %b %Y} · "
-            f"Pending Calls snapshot: {selected_snapshot_label}"
-        )
         # Pick the latest available version of each supporting report as of the chosen
         # pending snapshot's report date. Keep all older files loaded for comparisons.
         type_labels = {
@@ -712,101 +681,15 @@ if uploaded:
             "calls_registered": "Calls Registered",
             "soft_closure": "Soft Closure / Productivity",
         }
-        supporting_choices = {}
-        for report_type, label in type_labels.items():
-            auto_choice, candidates, ambiguous = latest_candidates_for_type(reports, report_type, selected_analysis_date)
-            if auto_choice is None:
-                continue
-            chosen = auto_choice
-            if ambiguous:
-                supporting_choices[report_type] = (label, candidates, auto_choice)
-            else:
-                report_selection_orders[report_type] = int(chosen["upload_order"])
+        for report_type in type_labels:
+            auto_choice, _cands, _amb = latest_candidates_for_type(reports, report_type, selected_analysis_date)
+            if auto_choice is not None:
+                report_selection_orders[report_type] = int(auto_choice["upload_order"])
 
-        if supporting_choices:
-            with st.container(border=True):
-                st.warning("Some supporting report versions share the same latest reporting date without a reliable export timestamp. Confirm which version should feed the summary.")
-                for report_type, (label, candidates, default_choice) in supporting_choices.items():
-                    order_options = [int(r["upload_order"]) for r in candidates]
-                    option_map = {int(r["upload_order"]): r for r in candidates}
-                    selected_order = st.selectbox(
-                        f"Select {label} report",
-                        options=order_options,
-                        index=order_options.index(int(default_choice["upload_order"])),
-                        format_func=lambda order, m=option_map: report_choice_label(m[order]),
-                        key=f"period_{report_type}_{upload_fingerprint[:10]}",
-                    )
-                    report_selection_orders[report_type] = int(selected_order)
-                    period_ambiguities.append((report_type, candidates, int(selected_order)))
-
-        # Surface a compact manifest so users can see what was detected and which files
-        # the tool is using. Historical Pending Call snapshots remain available for movement analysis.
-        selected_order_values = set(report_selection_orders.values())
-        manifest_rows = []
-        for report in sorted(reports, key=lambda r: (r.get("report_type", ""), report_period_end_date(r), int(r.get("upload_order", 0)))):
-            rtype = report.get("report_type", "unknown")
-            if int(report.get("upload_order", -1)) in selected_order_values:
-                role = ("Selected for productivity; all closure files remain available for reconciliation"
-                        if rtype == "soft_closure" else "Selected for current summary")
-            elif rtype == "pending_calls" and report_period_end_date(report) < selected_analysis_date:
-                role = "Earlier snapshot retained for comparison"
-            elif rtype == "pending_calls" and report_period_end_date(report) == selected_analysis_date:
-                if (has_reliable_export_timestamp(report) and has_reliable_export_timestamp(selected_pending)
-                        and pd.Timestamp(report["snapshot_dt"]) < pd.Timestamp(selected_pending["snapshot_dt"])):
-                    role = "Earlier same-day snapshot retained for comparison"
-                else:
-                    role = "Same-date alternative; not treated as an earlier snapshot"
-            elif report_period_end_date(report) > selected_analysis_date:
-                role = "After selected report date; not used for current summary"
-            else:
-                role = "Available as historical/supporting data"
-            start, end = report.get("period_start"), report.get("period_end")
-            period = (f"{pd.Timestamp(start):%d %b %Y} – {pd.Timestamp(end):%d %b %Y}"
-                      if start is not None and end is not None else f"{report_period_end_date(report):%d %b %Y} (inferred)")
-            export_time = (pd.Timestamp(report["snapshot_dt"]).strftime("%d %b %Y %H:%M:%S")
-                           if has_reliable_export_timestamp(report) else "Not embedded")
-            manifest_rows.append({
-                "Report type": type_labels.get(rtype, {"pending_calls": "Pending Calls"}.get(rtype, rtype.replace("_", " ").title())),
-                "File": report.get("filename", ""), "Reporting period": period,
-                "Export timestamp": export_time, "Rows": int(report.get("rows", 0)), "Selection": role,
-            })
-        expanded_manifest = bool(period_ambiguities)
-        with st.expander("Detected reporting periods", expanded=expanded_manifest):
-            st.caption(
-                f"Current backlog date: {selected_analysis_date:%d %b %Y}. "
-                "The latest eligible report is selected automatically when its date/order is clear. Older Pending Calls snapshots are retained for comparison."
+        with st.spinner("Generating reports…"):
+            reports, errors, base_analysis, status_message = cached_analyze_selected(
+                file_items, tuple(sorted(report_selection_orders.items())), selected_analysis_date.isoformat()
             )
-            if not has_reliable_export_timestamp(selected_pending):
-                st.info(
-                    "The selected Pending Calls file has no export timestamp in its filename. "
-                    "The report end date is used, but its exact same-day export time cannot be verified."
-                )
-            st.dataframe(pd.DataFrame(manifest_rows), use_container_width=True, hide_index=True)
-
-        # A confirmation is required only for ambiguous selections. On the first upload,
-        # the default choice is shown but no report is generated until the user confirms.
-        selection_key = (
-            upload_fingerprint + "|" + selected_analysis_date.isoformat() + "|" +
-            "|".join(f"{k}:{v}" for k, v in sorted(report_selection_orders.items()))
-        )
-        if period_ambiguities:
-            if st.session_state.get("_confirmed_period_selection") != selection_key:
-                if st.button("Confirm reporting periods and generate reports", type="primary", key="confirm_reporting_periods"):
-                    st.session_state["_confirmed_period_selection"] = selection_key
-                    st.rerun()
-                st.info("Select the correct latest file(s) above, then confirm once. This confirmation appears only because the reporting versions are ambiguous.")
-                status_message = "Confirm the selected reporting periods above to generate the reports."
-            else:
-                with st.spinner("Generating reports for the selected reporting period…"):
-                    reports, errors, base_analysis, status_message = cached_analyze_selected(
-                        file_items, tuple(sorted(report_selection_orders.items())), selected_analysis_date.isoformat()
-                    )
-        else:
-            # Invalidate a prior confirmation if the uploaded file set changed or ambiguity cleared.
-            with st.spinner("Generating reports from the latest detected reporting period…"):
-                reports, errors, base_analysis, status_message = cached_analyze_selected(
-                    file_items, tuple(sorted(report_selection_orders.items())), selected_analysis_date.isoformat()
-                )
 
     elif reports:
         status_message = "Files were uploaded, but no Pending Calls report was detected. Please include a Pending Calls report; Soft Closure and Customer Satisfaction files are supporting reports."
@@ -829,9 +712,13 @@ view_choice = st.radio(
 if view_choice == "Branch-wise":
     st.caption("Branch-level view · Active pending calls ordered only by Days Old, oldest first.")
     if base_analysis is None:
-        st.info(status_message)
+        st.info(status_message or "Upload a Pending Calls report above to see the reports.")
     else:
-        render_outputs(get_scoped_analysis(base_analysis, "branch"), "branch")
+        try:
+            render_outputs(get_scoped_analysis(base_analysis, "branch"), "branch")
+        except Exception as exc:
+            st.error(f"Could not generate the branch view - {type(exc).__name__}: {exc}")
+            st.exception(exc)
 
 elif view_choice == "Franchise-wise":
     st.caption("Select one franchise to generate a shareable update for its franchise group.")
