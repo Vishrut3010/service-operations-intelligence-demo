@@ -680,7 +680,7 @@ def render_interactive_heatmap(va: dict, group: str, view_key: str, name_suffix:
                       else "text-align:left;color:#1F2328;background-color:#FFFFFF"]
             for k, _, _, _, _ in spec:
                 f = HEADER_FILL if is_total else (fills[k][i] if i < len(fills[k]) else None)
-                col = "#FFFFFF" if is_total else "#1F2328"
+                col = "#FFFFFF" if (is_total and f == HEADER_FILL) else "#1F2328"
                 st_row.append(f"background-color:{f or '#FFFFFF'};color:{col};text-align:center;"
                               f"font-weight:{700 if is_total else 400}")
             styles.append(st_row)

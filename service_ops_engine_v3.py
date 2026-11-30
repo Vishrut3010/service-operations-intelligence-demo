@@ -2860,7 +2860,7 @@ def make_excel(analysis: Dict[str, Any]) -> bytes:
 # =====================================================================================
 # Excel's default 3-colour scale.
 RED, YELLOW, GREEN = (248, 105, 107), (255, 235, 132), (99, 190, 123)
-HEADER_FILL = "#DCE6F1"
+HEADER_FILL = "#000000"   # header and Total rows: black with white text
 GRID = "#C4C9D0"
 TEXT = "#1F2328"
 
@@ -3293,13 +3293,14 @@ def _draw_table(title: str, subtitle: str, headers: List[str], widths: List[floa
     def cell(top, h, c, lines, fill, bold=False):
         d.rectangle([xs[c], top, xs[c + 1], top + h], fill=fill or "#FFFFFF", outline=GRID, width=1)
         fnt = f_bold if bold else f_norm
+        ink = "#FFFFFF" if fill == HEADER_FILL else TEXT
         cy = top + h / 2
         for i, ln in enumerate(lines):
             y = cy + (i - (len(lines) - 1) / 2.0) * pitch
             if aligns[c] == "left":
-                d.text((xs[c] + 0.08 * dpi, y), ln, font=fnt, fill=TEXT, anchor="lm")
+                d.text((xs[c] + 0.08 * dpi, y), ln, font=fnt, fill=ink, anchor="lm")
             else:
-                d.text(((xs[c] + xs[c + 1]) / 2, y), ln, font=fnt, fill=TEXT, anchor="mm")
+                d.text(((xs[c] + xs[c + 1]) / 2, y), ln, font=fnt, fill=ink, anchor="mm")
 
     y = y0
     for c, lines in enumerate(head_cells):
@@ -3400,8 +3401,8 @@ def _draw_table_mpl(title: str, subtitle: str, headers: List[str], widths: List[
     def cell(r_top, h, c, lines, fill, bold=False):
         ax.add_patch(Rectangle((xs[c], r_top), xs[c + 1] - xs[c], h, facecolor=fill or "white",
                                edgecolor=GRID, linewidth=0.8))
-        kw = dict(fontsize=font, fontweight="bold" if bold else "normal", color=TEXT, va="center",
-                  linespacing=1.18)
+        kw = dict(fontsize=font, fontweight="bold" if bold else "normal",
+                  color="#FFFFFF" if fill == HEADER_FILL else TEXT, va="center", linespacing=1.18)
         txt = "\n".join(lines)
         cy = r_top + h / 2
         if aligns[c] == "left":
