@@ -2350,7 +2350,7 @@ def make_management_png(analysis: Dict[str, Any]) -> bytes:
     mode = analysis.get("scope_mode", "branch")
     selection = clean_text(analysis.get("scope_selection", ""))
 
-    fig = plt.figure(figsize=(16, 10.5), dpi=DRAW_DPI + 20, facecolor=page)
+    fig = plt.figure(figsize=(16, 10.5), dpi=260, facecolor=page)
     if mode == "franchise":
         heading = "SERVICE OPERATIONS | FRANCHISE DAILY UPDATE"
         scope_subtitle = f"Franchise: {selection}"
@@ -3629,9 +3629,9 @@ def _text_png(lines: List[str], width_in: float, size: float = 8.2) -> bytes:
 
 
 def make_branch_summary_png(analysis: Dict[str, Any], show_coverage: bool = False) -> bytes:
-    """One-page branch summary. It stacks ~9 tables into one tall image, so it is drawn at 120 dpi to stay quick."""
+    """One-page branch summary. It stacks ~9 tables into one tall image, drawn at 220 dpi so text stays sharp when zoomed."""
     global DRAW_DPI
-    saved, DRAW_DPI = DRAW_DPI, 120
+    saved, DRAW_DPI = DRAW_DPI, 220
     try:
         return _make_branch_summary_png_impl(analysis, show_coverage)
     finally:
