@@ -3167,6 +3167,35 @@ def _pil_font(size_pt: float, bold: bool):
     return _PIL_FONTS[key]
 
 
+def _wrap_to_px(text: str, max_px: float, font) -> List[str]:
+    """Word-wrap text to max_px for a PIL font (over-long words are broken by character)."""
+    text = (text or "").strip()
+    if not text:
+        return [""]
+    if font.getlength(text) <= max_px:
+        return [text]
+    lines: List[str] = []
+    cur = ""
+    for word in text.split():
+        trial = (cur + " " + word).strip()
+        if font.getlength(trial) <= max_px:
+            cur = trial
+            continue
+        if cur:
+            lines.append(cur)
+            cur = ""
+        while word and font.getlength(word) > max_px:
+            n = len(word)
+            while n > 1 and font.getlength(word[:n]) > max_px:
+                n -= 1
+            lines.append(word[:n])
+            word = word[n:]
+        cur = word
+    if cur:
+        lines.append(cur)
+    return lines or [""]
+
+
 def _draw_table(title: str, subtitle: str, headers: List[str], widths: List[float], aligns: List[str],
                 body: List[List[str]], fills: List[List[Optional[str]]], total_row: Optional[List[str]],
                 total_fills: Optional[List[Optional[str]]], footer: str, row_h: float = 0.40,
@@ -3237,15 +3266,23 @@ def _draw_table(title: str, subtitle: str, headers: List[str], widths: List[floa
     total_cells, total_h = (wrap_row(total_row, True) if total_row else (None, 0.0))
 
     foot_lines = textwrap.wrap(footer, max(40, int(W * 12.5))) if footer else []
-    title_h = 0.78 if subtitle else 0.50
+    # Title and subtitle wrap to the table width instead of running off the right edge.
+    head_px = W * dpi
+    title_lines = _wrap_to_px(title, head_px, f_title)
+    sub_lines = _wrap_to_px(subtitle, head_px, f_sub) if subtitle else []
+    t_line = title_size * 1.25 / 72.0
+    s_line = 9 * 1.40 / 72.0
+    title_h = (0.78 if subtitle else 0.50) + (len(title_lines) - 1) * t_line + max(len(sub_lines) - 1, 0) * s_line
     foot_h = (0.22 + 0.19 * len(foot_lines)) if foot_lines else 0.02
     H = title_h + head_h + sum(body_hs) + total_h + foot_h + pad
     img = Image.new("RGB", (int(round((W + 2 * pad) * dpi)), int(round((H + pad) * dpi))), "white")
     d = ImageDraw.Draw(img)
 
-    d.text((pad * dpi, (pad + 0.30) * dpi), title, font=f_title, fill=TEXT, anchor="lm")
-    if subtitle:
-        d.text((pad * dpi, (pad + 0.60) * dpi), subtitle, font=f_sub, fill="#5B6570", anchor="lm")
+    for i, ln in enumerate(title_lines):
+        d.text((pad * dpi, (pad + 0.30 + i * t_line) * dpi), ln, font=f_title, fill=TEXT, anchor="lm")
+    sub_top = 0.60 + (len(title_lines) - 1) * t_line
+    for i, ln in enumerate(sub_lines):
+        d.text((pad * dpi, (pad + sub_top + i * s_line) * dpi), ln, font=f_sub, fill="#5B6570", anchor="lm")
 
     x0, y0 = pad * dpi, (pad + title_h) * dpi
     xs = [x0]
@@ -3331,10 +3368,15 @@ def _draw_table_mpl(title: str, subtitle: str, headers: List[str], widths: List[
         body_cells.append(cells)
         body_hs.append(h)
     total_cells, total_h = (wrap_row(total_row, True) if total_row else (None, 0.0))
+    # Title and subtitle wrap to the table width instead of running off the right edge.
+    title_lines = _wrap_cell(max_ax, mrend, title, W * px_per_in, fontsize=title_size, fontweight="bold")
+    sub_lines = (_wrap_cell(max_ax, mrend, subtitle, W * px_per_in, fontsize=9) if subtitle else [])
     plt.close(mfig)
 
     foot_lines = textwrap.wrap(footer, max(40, int(W * 12.5))) if footer else []
-    title_h = 0.78 if subtitle else 0.50
+    t_line = title_size * 1.25 / 72.0
+    s_line = 9 * 1.40 / 72.0
+    title_h = (0.78 if subtitle else 0.50) + (len(title_lines) - 1) * t_line + max(len(sub_lines) - 1, 0) * s_line
     foot_h = (0.22 + 0.19 * len(foot_lines)) if foot_lines else 0.02
     H = title_h + head_h + sum(body_hs) + total_h + foot_h + pad
     fig = plt.figure(figsize=(W + 2 * pad, H + pad), dpi=DRAW_DPI, facecolor="white")
@@ -3343,9 +3385,12 @@ def _draw_table_mpl(title: str, subtitle: str, headers: List[str], widths: List[
     ax.set_ylim((H + pad) * scale, 0)
     ax.axis("off")
 
-    ax.text(pad * scale, (pad + 0.30) * scale, title, fontsize=title_size, fontweight="bold", color=TEXT, va="center")
-    if subtitle:
-        ax.text(pad * scale, (pad + 0.60) * scale, subtitle, fontsize=9, color="#5B6570", va="center")
+    for i, ln in enumerate(title_lines):
+        ax.text(pad * scale, (pad + 0.30 + i * t_line) * scale, ln, fontsize=title_size, fontweight="bold",
+                color=TEXT, va="center")
+    sub_top = 0.60 + (len(title_lines) - 1) * t_line
+    for i, ln in enumerate(sub_lines):
+        ax.text(pad * scale, (pad + sub_top + i * s_line) * scale, ln, fontsize=9, color="#5B6570", va="center")
 
     x0, y0 = pad * scale, (pad + title_h) * scale
     xs = [x0]
