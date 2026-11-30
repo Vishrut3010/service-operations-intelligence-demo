@@ -991,7 +991,10 @@ if base_analysis is not None:
         _pf_view = _pf_branch if _pf_mode == "branch" else get_scoped_analysis(base_analysis, _pf_mode, _pf_sel)
         render_problem_finder(st, _pf_view, _pf_branch)
     except Exception as _pf_exc:
-        st.caption(f"Problem Finder is unavailable ({type(_pf_exc).__name__}).")
+        import traceback as _tb
+        st.caption(f"Problem Finder is unavailable ({type(_pf_exc).__name__}: {_pf_exc}).")
+        with st.expander("Problem Finder error details"):
+            st.code(_tb.format_exc())
 
 _tm = st.session_state.get("_timings")
 if _tm:
