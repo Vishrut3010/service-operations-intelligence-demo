@@ -13,6 +13,7 @@ matplotlib.use("Agg")
 from service_ops_engine_v3 import (
     analyze_reports, parse_report, make_management_png, make_priority_png, scope_analysis,
     make_branch_summary_png, make_group_heatmap_png, make_top_pending_heatmap_png,
+    make_sa_productivity_png,
 )
 
 APP_TITLE = "Service Operations Intelligence"
@@ -396,7 +397,6 @@ st.markdown(
       <div class="hero-copy">
         <div class="eyebrow">BRANCH SERVICE OPERATIONS</div>
         <h1>Service Operations Intelligence</h1>
-        <p>One upload. Two clear reports.</p>
       </div>
     </div>
     """.replace("IFB_LOGO_HTML_PLACEHOLDER", IFB_LOGO_DATA_URI),
@@ -573,6 +573,7 @@ REPORT_LABELS = {
     "top": "Top Pending Calls (Heatmap)",
     "management": "Management Summary",
     "priority": "Oldest Pending Calls",
+    "sa": "SA Productivity",
 }
 
 
@@ -585,6 +586,8 @@ def _build_report_png(key: str, va: dict, show_coverage: bool) -> bytes:
         return make_management_png(va)
     if key == "top":
         return make_top_pending_heatmap_png(va)
+    if key == "sa":
+        return make_sa_productivity_png(va)
     return make_group_heatmap_png(va, key, show_coverage=show_coverage)
 
 
@@ -599,6 +602,8 @@ def render_outputs(view_analysis: dict, view_key: str, name_suffix: str = "") ->
         options.insert(0, "executive")
     if mode in {"branch", "executive"}:
         options.insert(1 if "executive" in options else 0, "franchise")
+    if mode == "franchise":
+        options.append("sa")          # SA productivity lives only under the Franchise view
 
     st.markdown(
         '<div class="ready-line"><span class="ready-dot"></span> Pick a report - it is drawn on demand (under a second)</div>',

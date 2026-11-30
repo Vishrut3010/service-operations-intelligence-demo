@@ -986,6 +986,29 @@ def _pendency_reason_outputs(pending_df: pd.DataFrame) -> Tuple[pd.DataFrame, Di
     }
 
 
+def _not_happy_detail(csat: pd.DataFrame) -> pd.DataFrame:
+    """One row per distinct ticket whose feedback is NOT HAPPY, in source order."""
+    cols = ["Ticket No", "Call Type", "Franchise", "Executive", "Technician", "Closed Date", "Feedback Date"]
+    if csat is None or csat.empty:
+        return pd.DataFrame(columns=cols)
+    fb_col = find_col(csat, ["FeedBack", "Feedback", "Feedback Score"])
+    tk_col = get_ticket_col(csat)
+    if not fb_col or not tk_col:
+        return pd.DataFrame(columns=cols)
+    fb = csat[fb_col].map(lambda v: clean_text(v).upper()).replace({"NOTHAPPY": "NOT HAPPY", "NOT_HAPPY": "NOT HAPPY"})
+    sub = csat.loc[fb == "NOT HAPPY"].copy()
+    sub["__tk"] = sub[tk_col].map(clean_text)
+    sub = sub.loc[sub["__tk"] != ""].drop_duplicates("__tk", keep="first")
+    out = pd.DataFrame({"Ticket No": sub["__tk"].to_numpy()})
+    for label, aliases in (("Call Type", ["Call Type"]), ("Franchise", ["FrName", "Franchise Name"]),
+                           ("Executive", ["Branch Exe Name", "Service Executive Name"]),
+                           ("Technician", ["Technician Name"]), ("Closed Date", ["Closed Date"]),
+                           ("Feedback Date", ["FeedBack Date", "Feedback Date"])):
+        c = find_col(sub, aliases)
+        out[label] = sub[c].map(clean_text).to_numpy() if c else ""
+    return out.reset_index(drop=True)[cols]
+
+
 def _age_summary_frame(priorities: pd.DataFrame) -> pd.DataFrame:
     """Exact-day bands (0, 1, 2, 3) matching the branch PivotTable, then 4-6 and 7+ days."""
     days = _days_series(priorities) if len(priorities) else pd.Series([], dtype=int)
@@ -1170,6 +1193,9 @@ def analyze_reports(
             "css_pct_rounded": int(round(css_pct)) if css_pct is not None else None,
         }
 
+    not_happy_detail = _not_happy_detail(csat)
+    csat_metrics["not_happy_tickets"] = not_happy_detail["Ticket No"].tolist()
+
     # Compare the latest Customer Satisfaction snapshot with the previous available snapshot.
     # Shares show feedback mix; CSS itself uses (Happy - Not Happy) / total nonblank feedback × 100.
     csat_items = sorted(
@@ -1345,6 +1371,7 @@ def analyze_reports(
         "movement_counts": movement_counts,
         "csat_report": csat_report,
         "csat": csat,
+        "not_happy_detail": not_happy_detail,
         "csat_summary": csat_summary,
         "csat_metrics": csat_metrics,
         "csat_previous_report": csat_previous_report,
@@ -1401,6 +1428,7 @@ def _feedback_outputs(df: pd.DataFrame) -> Tuple[pd.DataFrame, Dict[str, Any]]:
     metrics = {"total": 0, "source_rows": len(df), "blank": 0, "happy": 0, "ok": 0,
                "not_happy": 0, "happy_pct": None, "not_happy_pct": None,
                "css_pct": None, "css_pct_rounded": None}
+    metrics["not_happy_tickets"] = _not_happy_detail(df)["Ticket No"].tolist()
     if feedback_col is None:
         return summary, metrics
     feedback = df[feedback_col].map(lambda v: clean_text(v).upper())
@@ -1422,6 +1450,7 @@ def _feedback_outputs(df: pd.DataFrame) -> Tuple[pd.DataFrame, Dict[str, Any]]:
         "not_happy_pct": round(100 * not_happy / total, 2) if total else None,
         "css_pct": round(css, 2) if css is not None else None,
         "css_pct_rounded": int(round(css)) if css is not None else None,
+        "not_happy_tickets": metrics["not_happy_tickets"],
     }
     return summary, metrics
 
@@ -1974,6 +2003,7 @@ def scope_analysis(analysis: Dict[str, Any], scope_mode: str = "branch", selecti
         csat_filtered = csat_source.iloc[0:0].copy()
     scoped["csat"] = csat_filtered
     scoped["csat_summary"], scoped["csat_metrics"] = _feedback_outputs(csat_filtered)
+    scoped["not_happy_detail"] = _not_happy_detail(csat_filtered)
     scoped["csat_scope_supported"] = csat_key_supported
     previous_csat_report = analysis.get("csat_previous_report")
     previous_csat_df = previous_csat_report.get("df", pd.DataFrame()) if previous_csat_report else pd.DataFrame()
@@ -2075,6 +2105,11 @@ def make_priority_png(analysis: Dict[str, Any]) -> bytes:
         col_def.append(("Executive % of Top 20", "Exec. % of Top 20", 0.080))
     elif mode == "executive":
         col_def.append(("Franchise % of Top 20", "Franchise % of Top 20", 0.080))
+    # The scope is already obvious from the view, so its own column is not repeated on every row.
+    if mode == "executive":
+        col_def = [c for c in col_def if c[0] != "Service Executive Name"]
+    elif mode == "franchise":
+        col_def = [c for c in col_def if c[0] != "Franchise Name"]
     present = [(src, label, width) for src, label, width in col_def if src in data.columns]
     total = sum(c[2] for c in present) or 1
     col_widths = [c[2] / total for c in present]
@@ -2089,15 +2124,23 @@ def make_priority_png(analysis: Dict[str, Any]) -> bytes:
                     value = f"{float(value):.1f}%"
                 except (TypeError, ValueError):
                     pass
-            limit = {
-                "Franchise Name": 30, "Customer Name": 26,
-                "Service Executive Name": 27, "Technician Name": 23,
-                "Call Type": 20, "Status": 20,
-            }.get(src)
-            if limit and len(value) > limit:
-                value = value[:limit - 3] + "..."
             vals.append(value)
         rows.append(vals)
+    # wrap long text inside its cell instead of cutting it off
+    wrapped, line_counts = [], []
+    for vals in rows:
+        out_vals, n_lines = [], 1
+        for (src, _, _), value, w_frac in zip(present, vals, col_widths):
+            chars = max(6, int(w_frac * 20.5 / 0.074))
+            if src in {"Order", "Days Old", "Ticket No", "Executive % of Top 20", "Franchise % of Top 20"}:
+                out_vals.append(value)
+                continue
+            value = textwrap.fill(value, width=chars, break_long_words=True)
+            n_lines = max(n_lines, value.count("\n") + 1)
+            out_vals.append(value)
+        wrapped.append(out_vals)
+        line_counts.append(n_lines)
+    rows = wrapped
 
     table = ax.table(
         cellText=rows,
@@ -2121,7 +2164,7 @@ def make_priority_png(analysis: Dict[str, Any]) -> bytes:
         else:
             cell.set_facecolor("#FFFFFF")
             cell.get_text().set_color("#202326")
-            cell.set_height(0.034)
+            cell.set_height(0.034 * (1 + 0.62 * (line_counts[r - 1] - 1)))
             if present[c][0] in centered:
                 cell.get_text().set_ha("center")
             if present[c][0] == "Order":
@@ -2405,61 +2448,68 @@ def make_management_png(analysis: Dict[str, Any]) -> bytes:
             fr_frame = fr_frame.loc[fr_frame["Aged >2 Days"] > 0]
         draw_hbar(ax_ops, fr_frame, "Franchise", "Aged >2 Days", "Franchises with calls aged >2 days", max_rows=5, label_wrap=22)
 
-    # Panel 4 — daily SA productivity against the six-call mandate.
-    # Keep individual labels readable. In a single Executive/Franchise scope, show SA names
-    # only and place the parent hierarchy in a subtitle; in a multi-team branch view, attach
-    # parent names only when needed to distinguish repeated SA names.
-    ax_sa = fig.add_axes([0.625, 0.312, 0.300, 0.145])
-    sa_frame = analysis.get("sa_productivity_hierarchy", pd.DataFrame()).copy()
-    sa_note = clean_text(analysis.get("sa_productivity_hierarchy_note", ""))
-    if not sa_frame.empty and {"Executive", "Franchise", "Service Ambassador", "Calls Done"}.issubset(sa_frame.columns):
-        sa_frame["Calls Done"] = pd.to_numeric(sa_frame["Calls Done"], errors="coerce").fillna(0).astype(int)
-        all_sa_frame = sa_frame.copy()
-        sa_frame = sa_frame.sort_values(
-            ["Calls Done", "Executive", "Franchise", "Service Ambassador"],
-            ascending=[False, True, True, True], kind="stable"
-        ).head(6).copy()
-        exec_values = all_sa_frame["Executive"].map(lambda v: clean_text(v) or "Unspecified executive").drop_duplicates().tolist()
-        franchise_values = all_sa_frame["Franchise"].map(lambda v: clean_text(v) or "Unspecified franchise").drop_duplicates().tolist()
-        simple_single_group = len(exec_values) == 1 and len(franchise_values) == 1
-        sa_name_counts = all_sa_frame["Service Ambassador"].map(lambda v: norm(v)).value_counts()
-        labels = []
-        for _, row in sa_frame.iterrows():
-            sa = clean_text(row.get("Service Ambassador", "")) or "Unspecified SA"
-            ex = clean_text(row.get("Executive", "")) or "Unspecified executive"
-            fr = clean_text(row.get("Franchise", "")) or "Unspecified franchise"
-            if simple_single_group or sa_name_counts.get(norm(sa), 0) == 1:
-                labels.append(textwrap.fill(sa, width=22, break_long_words=False))
-            else:
-                labels.append(textwrap.fill(f"{sa} · {fr} · {ex}", width=24, break_long_words=False))
-        values = sa_frame["Calls Done"].to_numpy(dtype=float)
-        y_sa = np.arange(len(sa_frame))
-        ax_sa.barh(y_sa, values, color=blue, height=0.58)
-        ax_sa.set_yticks(y_sa)
-        ax_sa.set_yticklabels(labels, fontsize=7.0, color=ink)
-        ax_sa.invert_yaxis()
-        style_axis(ax_sa, "SA completed calls · 6/day target (top 6)", title_size=9.3)
-        ax_sa.tick_params(axis="y", labelsize=7.0, colors=ink, pad=3)
-        xmax = max(6.0, float(values.max()) if len(values) else 6.0)
-        ax_sa.set_xlim(0, xmax * 1.48)
-        ax_sa.axvline(6, color=red, linestyle="--", linewidth=1.0, alpha=0.8)
-        for yy, value, (_, row) in zip(y_sa, values, sa_frame.iterrows()):
-            pct = float(row.get("Target Achievement (%)", 0) or 0)
-            ax_sa.text(value + max(xmax * 0.025, 0.08), yy, f"{int(value)}/6 · {pct:.0f}%",
-                       va="center", ha="left", fontsize=7.0, color=ink, weight="bold")
-        if simple_single_group:
-            hierarchy_label = f"{exec_values[0]}  →  {franchise_values[0]}"
-        else:
-            hierarchy_label = "Grouped by executive → franchise → SA"
-        if "Calls Registered export" in sa_note:
-            source_note = "Source: Calls Registered; older-booked closures may be absent."
-        else:
-            source_note = "Source: dated Soft Closure report."
-        tail = f"{hierarchy_label} · {source_note}"
-        ax_sa.text(0.0, -0.15, textwrap.fill(tail, width=56),
-                   transform=ax_sa.transAxes, fontsize=6.0, color=muted, va="top", clip_on=False)
+    # Panel 4 — Executive view: open workload by technician (SA productivity moved to the Franchise tab);
+    # other views keep the daily SA target chart.
+    if mode == "executive":
+        ax_sa = fig.add_axes([0.605, 0.305, 0.315, 0.155])
+        draw_hbar(ax_sa, analysis.get("technician_summary", pd.DataFrame()).copy(), "Technician", "Pending Tickets",
+                  "Open pending workload by technician", max_rows=5, label_wrap=23)
     else:
-        empty_axis(ax_sa, "SA daily productivity vs 6-call target", sa_note or "Upload Calls Registered with Technician Name, Status and closure timestamps to calculate daily target attainment.")
+        # Panel 4 — daily SA productivity against the six-call mandate.
+        # Keep individual labels readable. In a single Executive/Franchise scope, show SA names
+        # only and place the parent hierarchy in a subtitle; in a multi-team branch view, attach
+        # parent names only when needed to distinguish repeated SA names.
+        ax_sa = fig.add_axes([0.625, 0.312, 0.300, 0.145])
+        sa_frame = analysis.get("sa_productivity_hierarchy", pd.DataFrame()).copy()
+        sa_note = clean_text(analysis.get("sa_productivity_hierarchy_note", ""))
+        if not sa_frame.empty and {"Executive", "Franchise", "Service Ambassador", "Calls Done"}.issubset(sa_frame.columns):
+            sa_frame["Calls Done"] = pd.to_numeric(sa_frame["Calls Done"], errors="coerce").fillna(0).astype(int)
+            all_sa_frame = sa_frame.copy()
+            sa_frame = sa_frame.sort_values(
+                ["Calls Done", "Executive", "Franchise", "Service Ambassador"],
+                ascending=[False, True, True, True], kind="stable"
+            ).head(6).copy()
+            exec_values = all_sa_frame["Executive"].map(lambda v: clean_text(v) or "Unspecified executive").drop_duplicates().tolist()
+            franchise_values = all_sa_frame["Franchise"].map(lambda v: clean_text(v) or "Unspecified franchise").drop_duplicates().tolist()
+            simple_single_group = len(exec_values) == 1 and len(franchise_values) == 1
+            sa_name_counts = all_sa_frame["Service Ambassador"].map(lambda v: norm(v)).value_counts()
+            labels = []
+            for _, row in sa_frame.iterrows():
+                sa = clean_text(row.get("Service Ambassador", "")) or "Unspecified SA"
+                ex = clean_text(row.get("Executive", "")) or "Unspecified executive"
+                fr = clean_text(row.get("Franchise", "")) or "Unspecified franchise"
+                if simple_single_group or sa_name_counts.get(norm(sa), 0) == 1:
+                    labels.append(textwrap.fill(sa, width=22, break_long_words=False))
+                else:
+                    labels.append(textwrap.fill(f"{sa} · {fr} · {ex}", width=24, break_long_words=False))
+            values = sa_frame["Calls Done"].to_numpy(dtype=float)
+            y_sa = np.arange(len(sa_frame))
+            ax_sa.barh(y_sa, values, color=blue, height=0.58)
+            ax_sa.set_yticks(y_sa)
+            ax_sa.set_yticklabels(labels, fontsize=7.0, color=ink)
+            ax_sa.invert_yaxis()
+            style_axis(ax_sa, "SA completed calls · 6/day target (top 6)", title_size=9.3)
+            ax_sa.tick_params(axis="y", labelsize=7.0, colors=ink, pad=3)
+            xmax = max(6.0, float(values.max()) if len(values) else 6.0)
+            ax_sa.set_xlim(0, xmax * 1.48)
+            ax_sa.axvline(6, color=red, linestyle="--", linewidth=1.0, alpha=0.8)
+            for yy, value, (_, row) in zip(y_sa, values, sa_frame.iterrows()):
+                pct = float(row.get("Target Achievement (%)", 0) or 0)
+                ax_sa.text(value + max(xmax * 0.025, 0.08), yy, f"{int(value)}/6 · {pct:.0f}%",
+                           va="center", ha="left", fontsize=7.0, color=ink, weight="bold")
+            if simple_single_group:
+                hierarchy_label = f"{exec_values[0]}  →  {franchise_values[0]}"
+            else:
+                hierarchy_label = "Grouped by executive → franchise → SA"
+            if "Calls Registered export" in sa_note:
+                source_note = "Source: Calls Registered; older-booked closures may be absent."
+            else:
+                source_note = "Source: dated Soft Closure report."
+            tail = f"{hierarchy_label} · {source_note}"
+            ax_sa.text(0.0, -0.15, textwrap.fill(tail, width=56),
+                       transform=ax_sa.transAxes, fontsize=6.0, color=muted, va="top", clip_on=False)
+        else:
+            empty_axis(ax_sa, "SA daily productivity vs 6-call target", sa_note or "Upload Calls Registered with Technician Name, Status and closure timestamps to calculate daily target attainment.")
 
     # Compact three-column footer: movement, the requested OK/Not Happy counts, and data notes.
     fig.patches.append(plt.Rectangle((0.04, 0.065), 0.92, 0.165, transform=fig.transFigure,
@@ -2483,8 +2533,16 @@ def make_management_png(analysis: Dict[str, Any]) -> bytes:
              fontsize=11.0, color=amber, weight="bold", va="center")
     fig.text(0.465, 0.164, f"NOT HAPPY  {int(not_happy_count):,}" if not_happy_count is not None else "NOT HAPPY  —",
              fontsize=10.0, color=red, weight="bold", va="center")
-    feedback_note = "Counts from the selected feedback report; CSS is shown above."
-    fig.text(0.365, 0.119, textwrap.fill(feedback_note, width=43), fontsize=6.8, color=muted, va="top")
+    nh_ids = [str(t) for t in (fb_metrics.get("not_happy_tickets") or [])]
+    if nh_ids:
+        nh_lines = textwrap.wrap("Not Happy ticket IDs: " + ", ".join(nh_ids), width=50)
+        if len(nh_lines) > 4:                       # keep inside the footer box
+            nh_lines = nh_lines[:3] + [textwrap.shorten(" ".join(nh_lines[3:]), width=50, placeholder=" …")]
+        nh_text = "\n".join(nh_lines)
+    else:
+        nh_text = "Not Happy ticket IDs: none"
+    fig.text(0.365, 0.142, nh_text, fontsize=6.4, color=red, va="top", linespacing=1.25)
+    fig.text(0.365, 0.075, "From the selected feedback report; CSS shown above.", fontsize=6.0, color=muted, va="top")
 
     fig.lines.append(plt.Line2D([0.625, 0.625], [0.085, 0.215], transform=fig.transFigure, color="#E0E6EB", linewidth=0.8))
     fig.text(0.645, 0.202, "DATA NOTES", fontsize=7.8, color=teal, weight="bold", va="center")
@@ -2503,7 +2561,8 @@ def make_management_png(analysis: Dict[str, Any]) -> bytes:
         source_line = f"SA target: {sa_attainment:.1f}% ({sa_total_done}/{sa_total_target} calls across {sa_count} observed SAs)."
     else:
         source_line = "SA target attainment unavailable: no valid daily closure data."
-    fig.text(0.645, 0.119, textwrap.fill(source_line, width=49), fontsize=6.8, color=muted, va="top")
+    if mode != "executive":
+        fig.text(0.645, 0.119, textwrap.fill(source_line, width=49), fontsize=6.8, color=muted, va="top")
     fig.text(0.96, 0.027, "INTERNAL WORKING REPORT  ·  Snapshot-based figures; validate source coverage", 
              ha="right", va="center", fontsize=7.2, color=muted)
 
@@ -2512,6 +2571,52 @@ def make_management_png(analysis: Dict[str, Any]) -> bytes:
     plt.close(fig)
     return buf.getvalue()
 
+
+
+def make_sa_productivity_png(analysis: Dict[str, Any]) -> bytes:
+    """Franchise view tab: service ambassador (SA) productivity against the daily target."""
+    scope = analysis.get("scope_label", "Hyderabad Branch")
+    mode = analysis.get("scope_mode", "branch")
+    day = analysis["analysis_date"]
+    frame = analysis.get("sa_productivity_hierarchy", pd.DataFrame())
+    note = clean_text(analysis.get("sa_productivity_hierarchy_note", ""))
+    subtitle = f"{scope}  |  Closures on {_date_label(day)}"
+    footer = "Done / Target = distinct completed calls on the day against the daily target. " + note
+
+    if frame is None or frame.empty or "Service Ambassador" not in frame.columns:
+        return _draw_table("Service ambassador productivity", subtitle, ["Service Ambassador", "Done / Target", "Achieved"],
+                           [3.2, 1.6, 1.3], ["left", "center", "center"],
+                           [["No completed calls found for this day", "", ""]], [[None, None, None]], None, None,
+                           footer, row_h=0.40, font=10.5)
+
+    df = frame.copy()
+    df["Calls Done"] = pd.to_numeric(df["Calls Done"], errors="coerce").fillna(0).astype(int)
+    df["Daily Target"] = pd.to_numeric(df.get("Daily Target", 6), errors="coerce").fillna(6).astype(int)
+    df["Target Achievement (%)"] = pd.to_numeric(df.get("Target Achievement (%)", 0), errors="coerce").fillna(0.0)
+    df = df.sort_values(["Calls Done", "Service Ambassador"], ascending=[False, True], kind="stable")
+
+    # Columns that only repeat the scope the person already picked are left out.
+    cols = [("Service Ambassador", "Service Ambassador", 2.6, "left")]
+    if mode != "franchise":
+        cols.append(("Franchise", "Franchise", 2.6, "left"))
+    cols += [("done", "Done / Target", 1.3, "center"), ("pct", "Achieved", 1.1, "center")]
+
+    body, fills = [], []
+    for _, r in df.iterrows():
+        pct = float(r["Target Achievement (%)"])
+        vals = {"Service Ambassador": clean_text(r["Service Ambassador"]), "Franchise": clean_text(r.get("Franchise", "")),
+                "done": f"{int(r['Calls Done'])}/{int(r['Daily Target'])}", "pct": f"{pct:.0f}%"}
+        body.append([vals[k] for k, *_ in cols])
+        fills.append([_scale_color(pct, 0.0, 75.0, 100.0, True) if k == "pct" else None for k, *_ in cols])
+
+    done_all, target_all = int(df["Calls Done"].sum()), int(df["Daily Target"].sum())
+    pct_all = 100.0 * done_all / target_all if target_all else 0.0
+    tot_vals = {"Service Ambassador": f"Total ({len(df)} SAs)", "Franchise": "",
+                "done": f"{done_all}/{target_all}", "pct": f"{pct_all:.0f}%"}
+    total_row = [tot_vals[k] for k, *_ in cols]
+    total_fills = [_scale_color(pct_all, 0.0, 75.0, 100.0, True) if k == "pct" else HEADER_FILL for k, *_ in cols]
+    return _draw_table("Service ambassador productivity", subtitle, [c[1] for c in cols], [c[2] for c in cols],
+                       [c[3] for c in cols], body, fills, total_row, total_fills, footer, row_h=0.40, font=10.5)
 
 
 def make_pdf(priority_png: bytes, management_png: bytes) -> bytes:
@@ -2608,6 +2713,9 @@ def make_excel(analysis: Dict[str, Any]) -> bytes:
         tables.append(("Status Summary", analysis["status_summary"].copy()))
         tables.append(("CSAT Summary", analysis["csat_summary"].copy()))
         tables.append(("CSAT Snapshot Comparison", analysis["csat_comparison"].copy()))
+        nh_detail = analysis.get("not_happy_detail")
+        if nh_detail is not None and not nh_detail.empty:
+            tables.append(("Not Happy Tickets", nh_detail.copy()))
         tables.append(("Data Quality", analysis["data_quality"].copy()))
 
         if not analysis["registered"].empty:
@@ -2739,7 +2847,7 @@ def build_group_table(analysis: Dict[str, Any], group: str = "executive") -> Dic
     def row(key: str, label: str) -> Dict[str, Any]:
         if key not in rows:
             rows[key] = {"label": label, "a": 0, "b": 0, "pending": 0,
-                         "closures": None, "css_n": None, "happy": 0, "nothappy": 0, "amc": None}
+                         "closures": None, "css_n": None, "happy": 0, "nothappy": 0}
         return rows[key]
 
     # --- pending (already scoped by scope_analysis)
@@ -2748,6 +2856,8 @@ def build_group_table(analysis: Dict[str, Any], group: str = "executive") -> Dic
         days = pd.to_numeric(pend["Days Old"], errors="coerce").fillna(0).astype(int)
         for key, label, d in zip(pend["__key"], pend["__label"], days):
             r = row(key, label)
+            if d <= 1:                      # Total Pending leaves out 0- and 1-day-old calls
+                continue
             r["pending"] += 1
             r["a"] += int(d > AGED_A)
             r["b"] += int(d > AGED_B)
@@ -2801,30 +2911,12 @@ def build_group_table(analysis: Dict[str, Any], group: str = "executive") -> Dic
                     r["happy"] += int((part["__fb"] == "HAPPY").sum())
                     r["nothappy"] += int((part["__fb"] == "NOT HAPPY").sum())
 
-    # --- AMC calls booked on the analysis date (Calls Registered)
-    has_amc = False
-    reg = analysis.get("registered_for_day")
-    if reg is not None and not reg.empty:
-        ct = find_col(reg, ["Call Type", "CallType"])
-        tk = find_col(reg, ["TicketNo", "Ticket No", "Ticket Number"])
-        if ct and tk:
-            amc = reg.loc[reg[ct].map(lambda v: "amc" in norm(v))]
-            amc, _ = _filter_to_scope(amc, mode, selection)
-            amc = _keys(amc.loc[~excluded_executive_mask(amc)], group, blank)
-            has_amc = amc is not None
-            if amc is not None:
-                for (key, label), part in amc.groupby(["__key", "__label"], sort=False):
-                    r = row(key, label)
-                    r["amc"] = int(part[tk].map(clean_text).nunique())
-
     # --- fill gaps so every row has numbers when the source exists
     for r in rows.values():
         if has_closures and r["closures"] is None:
             r["closures"] = 0
         if has_csat and r["css_n"] is None:
             r["css_n"] = 0
-        if has_amc and r["amc"] is None:
-            r["amc"] = 0
 
     def derive(r: Dict[str, Any]) -> None:
         n = r["css_n"]
@@ -2839,11 +2931,11 @@ def build_group_table(analysis: Dict[str, Any], group: str = "executive") -> Dic
 
     total = {"label": "Grand Total", "a": 0, "b": 0, "pending": 0,
              "closures": 0 if has_closures else None, "css_n": 0 if has_csat else None,
-             "happy": 0, "nothappy": 0, "amc": 0 if has_amc else None}
+             "happy": 0, "nothappy": 0}
     for r in data:
         for k in ("a", "b", "pending", "happy", "nothappy"):
             total[k] += r[k]
-        for k in ("closures", "css_n", "amc"):
+        for k in ("closures", "css_n"):
             if total[k] is not None:
                 total[k] += r[k] or 0
     derive(total)
@@ -2881,6 +2973,40 @@ def _fit(ax, renderer, text: str, max_px: float, **kw) -> str:
     return out
 
 
+def _wrap_cell(probe_ax, renderer, text: str, max_px: float, **kw) -> List[str]:
+    """Word-wrap text to max_px wide (breaking over-long words by character) instead of trimming it."""
+    text = (text or "").strip()
+    if not text:
+        return [""]
+    probe = probe_ax.text(0, 0, "", **kw)
+
+    def width(t: str) -> float:
+        probe.set_text(t)
+        return probe.get_window_extent(renderer).width
+
+    lines: List[str] = []
+    cur = ""
+    for word in text.split():
+        trial = (cur + " " + word).strip()
+        if width(trial) <= max_px:
+            cur = trial
+            continue
+        if cur:
+            lines.append(cur)
+            cur = ""
+        while word and width(word) > max_px:       # a single word wider than the cell
+            k = len(word)
+            while k > 1 and width(word[:k]) > max_px:
+                k -= 1
+            lines.append(word[:k])
+            word = word[k:]
+        cur = word
+    if cur:
+        lines.append(cur)
+    probe.remove()
+    return lines or [""]
+
+
 def _draw_table(title: str, subtitle: str, headers: List[str], widths: List[float], aligns: List[str],
                 body: List[List[str]], fills: List[List[Optional[str]]], total_row: Optional[List[str]],
                 total_fills: Optional[List[Optional[str]]], footer: str, row_h: float = 0.40,
@@ -2893,19 +3019,43 @@ def _draw_table(title: str, subtitle: str, headers: List[str], widths: List[floa
         k = fixed_width / sum(widths)
         widths = [w * k for w in widths]
     W = sum(widths)
-    n_rows = len(body) + 1 + (1 if total_row else 0)
+    pad = 0.18
+    line_in = font * 1.28 / 72.0                      # one text line, in inches
+
+    # ---- measure: wrap every cell, then size each row to its tallest cell
+    mfig = plt.figure(figsize=(W + 2 * pad, 4), dpi=160)
+    max_ax = mfig.add_axes([0, 0, 1, 1])
+    mrend = mfig.canvas.get_renderer()
+    px_per_in = mfig.dpi
+
+    def wrap_row(vals: List[str], bold: bool) -> Tuple[List[List[str]], float]:
+        kw = dict(fontsize=font, fontweight="bold" if bold else "normal")
+        cells = []
+        for c, v in enumerate(vals):
+            max_px = (widths[c] - 0.16) * px_per_in
+            cells.append(_wrap_cell(max_ax, mrend, str(v), max_px, **kw))
+        n = max(len(x) for x in cells)
+        return cells, max(row_h, n * line_in + 0.14)
+
+    head_cells, head_h = wrap_row(headers, True)
+    head_h = max(head_h, row_h * 1.15)
+    body_cells, body_hs = [], []
+    for vals in body:
+        cells, h = wrap_row(vals, False)
+        body_cells.append(cells)
+        body_hs.append(h)
+    total_cells, total_h = (wrap_row(total_row, True) if total_row else (None, 0.0))
+    plt.close(mfig)
+
     foot_lines = textwrap.wrap(footer, max(40, int(W * 12.5))) if footer else []
-    head_h, pad = row_h * 1.15, 0.18
     title_h = 0.78 if subtitle else 0.50
     foot_h = (0.22 + 0.19 * len(foot_lines)) if foot_lines else 0.02
-    H = title_h + head_h + row_h * (n_rows - 1) + foot_h + pad
+    H = title_h + head_h + sum(body_hs) + total_h + foot_h + pad
     fig = plt.figure(figsize=(W + 2 * pad, H + pad), dpi=160, facecolor="white")
     ax = fig.add_axes([0, 0, 1, 1])
     ax.set_xlim(0, (W + 2 * pad) * scale)
     ax.set_ylim((H + pad) * scale, 0)
     ax.axis("off")
-    renderer = fig.canvas.get_renderer()
-    px_per_unit = fig.dpi / scale
 
     ax.text(pad * scale, (pad + 0.30) * scale, title, fontsize=title_size, fontweight="bold", color=TEXT, va="center")
     if subtitle:
@@ -2916,32 +3066,30 @@ def _draw_table(title: str, subtitle: str, headers: List[str], widths: List[floa
     for w in widths:
         xs.append(xs[-1] + w * scale)
 
-    def cell(r_top, h, c, text, fill, bold=False):
+    def cell(r_top, h, c, lines, fill, bold=False):
         ax.add_patch(Rectangle((xs[c], r_top), xs[c + 1] - xs[c], h, facecolor=fill or "white",
                                edgecolor=GRID, linewidth=0.8))
-        align = aligns[c]
-        kw = dict(fontsize=font, fontweight="bold" if bold else "normal", color=TEXT, va="center")
-        max_px = (xs[c + 1] - xs[c] - 0.16 * scale) * px_per_unit
-        text = _fit(ax, renderer, text, max_px, **kw)
+        kw = dict(fontsize=font, fontweight="bold" if bold else "normal", color=TEXT, va="center",
+                  linespacing=1.18)
+        txt = "\n".join(lines)
         cy = r_top + h / 2
-        if align == "left":
-            ax.text(xs[c] + 0.08 * scale, cy, text, ha="left", **kw)
+        if aligns[c] == "left":
+            ax.text(xs[c] + 0.08 * scale, cy, txt, ha="left", **kw)
         else:
-            ax.text((xs[c] + xs[c + 1]) / 2, cy, text, ha="center", **kw)
+            ax.text((xs[c] + xs[c + 1]) / 2, cy, txt, ha="center", multialignment="center", **kw)
 
     y = y0
-    for c, h in enumerate(headers):
-        cell(y, head_h * scale, c, h, HEADER_FILL, bold=True)
-        # headers are always centred
+    for c, lines in enumerate(head_cells):
+        cell(y, head_h * scale, c, lines, HEADER_FILL, bold=True)
     y += head_h * scale
-    for r, vals in enumerate(body):
-        for c, v in enumerate(vals):
-            cell(y, row_h * scale, c, v, fills[r][c], bold=(c == 0 and aligns[0] == "center" and False))
-        y += row_h * scale
-    if total_row:
-        for c, v in enumerate(total_row):
-            cell(y, row_h * scale, c, v, total_fills[c] if total_fills else HEADER_FILL, bold=True)
-        y += row_h * scale
+    for r, cells in enumerate(body_cells):
+        for c, lines in enumerate(cells):
+            cell(y, body_hs[r] * scale, c, lines, fills[r][c])
+        y += body_hs[r] * scale
+    if total_cells:
+        for c, lines in enumerate(total_cells):
+            cell(y, total_h * scale, c, lines, total_fills[c] if total_fills else HEADER_FILL, bold=True)
+        y += total_h * scale
 
     ax.add_patch(FancyBboxPatch((xs[0], y0), xs[-1] - xs[0], y - y0, boxstyle="round,pad=0,rounding_size=14",
                                 facecolor="none", edgecolor="#AEB5BF", linewidth=1.2, mutation_aspect=1))
@@ -2973,7 +3121,6 @@ def make_group_heatmap_png(analysis: Dict[str, Any], group: str = "executive", s
             ("css_pct", "CSS %", 1.05, True, _pct)]
     if show_coverage:
         cols.append(("coverage", "Coverage", 1.2, True, _pct))
-    cols.append(("amc", "AMC", 0.9, True, _num))
     headers = [name] + [c[1] for c in cols]
     widths = [2.7] + [c[2] for c in cols]
     aligns = ["center"] * len(headers)
@@ -3005,13 +3152,12 @@ def make_group_heatmap_png(analysis: Dict[str, Any], group: str = "executive", s
         missing.append("closures (no Soft Closure / Calls Registered rows for this date)")
     if total["css_n"] is None:
         missing.append("CSS % (no Customer Satisfaction report)")
-    if total["amc"] is None:
-        missing.append("AMC (no Calls Registered report)")
     snap = analysis["current_pending_report"]["snapshot_dt"]
     scope = analysis.get("scope_label", "Hyderabad Branch")
     subtitle = f"{scope}  |  Pending as of {snap:%d %b %Y, %I:%M %p}"
     footer = ("Colour scale per column: green = better, red = worse. "
               f">{AGED_A} / >{AGED_B} Days = more than {AGED_A} / {AGED_B} days old. "
+              "Total Pending counts calls 2 days old or more (0- and 1-day calls are not included). "
               "CSS % = (Happy − Not Happy) ÷ feedback received."
               + (" Coverage = feedback received ÷ closures." if show_coverage else "")
               + (("  Not available: " + "; ".join(missing) + ".") if missing else ""))
@@ -3028,6 +3174,11 @@ def make_top_pending_heatmap_png(analysis: Dict[str, Any], n: int = 20) -> bytes
             ("Technician Name", "Technician", 2.0, "left"), ("Call Type", "Call Type", 1.7, "left"),
             ("Status", "Status", 1.9, "left"), ("Pending Reason", "Pending Reason", 2.4, "left")]
     cols = [c for c in cols if c[0] in top.columns]
+    _mode = analysis.get("scope_mode", "branch")
+    if _mode == "executive":
+        cols = [c for c in cols if c[0] != "Service Executive Name"]
+    elif _mode == "franchise":
+        cols = [c for c in cols if c[0] != "Franchise Name"]
     if "Pending Reason" in [c[0] for c in cols] and top["Pending Reason"].map(clean_text).eq("").all():
         cols = [c for c in cols if c[0] != "Pending Reason"]
     days = pd.to_numeric(top["Days Old"], errors="coerce").fillna(0)
@@ -3071,6 +3222,12 @@ def _colour_column(values: List[Optional[float]], high_is_good: bool) -> List[Op
 
 def _text_png(lines: List[str], width_in: float, size: float = 8.2) -> bytes:
     import matplotlib.pyplot as plt
+    # wrap every note to the page width so nothing runs off the right edge
+    chars = max(40, int((width_in - 0.4) / (size * 0.0078)))
+    wrapped: List[str] = []
+    for line in lines:
+        wrapped.extend(textwrap.wrap(line, chars) or [""])
+    lines = wrapped
     h = 0.12 + 0.21 * len(lines)
     fig = plt.figure(figsize=(width_in, h), dpi=160, facecolor="white")
     for i, line in enumerate(lines):
@@ -3096,18 +3253,18 @@ def make_branch_summary_png(analysis: Dict[str, Any], show_coverage: bool = Fals
 
     # 1) headline strip
     ages = {r["Age Bucket"]: int(r["Unique Tickets"]) for _, r in analysis["age_summary"].iterrows()}
-    head_h = ["Active Pending", "2 Days", "3 Days", "4–6 Days", "7+ Days", ">2 Days",
-              f"Closures {day:%d/%m}", "CSS %"] + (["Coverage"] if show_coverage else []) + ["AMC"]
-    head_v = [_num(len(pri)), _num(ages.get("2 days", 0)),
+    head_h = ["Total Pending", "2 Days", "3 Days", "4–6 Days", "7+ Days", ">2 Days",
+              f"Closures {day:%d/%m}", "CSS %"] + (["Coverage"] if show_coverage else [])
+    head_v = [_num(int((days > 1).sum())), _num(ages.get("2 days", 0)),
               _num(ages.get("3 days", 0)), _num(ages.get("4–6 days", 0)), _num(ages.get("7+ days", 0)),
-              _num(int((days > 2).sum())), _num(tot["closures"]), _pct(tot["css_pct"])] + ([_pct(tot["coverage"])] if show_coverage else []) + [_num(tot["amc"])]
+              _num(int((days > 2).sum())), _num(tot["closures"]), _pct(tot["css_pct"])] + ([_pct(tot["coverage"])] if show_coverage else [])
     red_soft, amber_soft = "#F8B4B5", "#FFE699"
     head_f: List[Optional[str]] = [None] * len(head_v)
     head_f[4] = red_soft if ages.get("7+ days", 0) else None
     head_f[5] = amber_soft if int((days > 2).sum()) else None
     subtitle = f"{scope}  |  Pending as of {snap:%d %b %Y, %I:%M %p}"
     parts = [_draw_table("Service Operations — Branch Summary", subtitle, head_h,
-                         [1.3] + [0.9] * 5 + [1.2, 0.9] + ([1.0] if show_coverage else []) + [0.8], ["center"] * len(head_h), [head_v], [head_f],
+                         [1.3] + [0.9] * 5 + [1.2, 0.9] + ([1.0] if show_coverage else []), ["center"] * len(head_h), [head_v], [head_f],
                          None, None, "", row_h=0.46, font=11, fixed_width=FULL, title_size=15)]
 
     # 2) executive-wise table (same as the executive heatmap)
@@ -3116,15 +3273,14 @@ def make_branch_summary_png(analysis: Dict[str, Any], show_coverage: bool = Fals
             ("closures", True, _num), ("css_pct", True, _pct)]
     if show_coverage:
         keys.append(("coverage", True, _pct))
-    keys.append(("amc", True, _num))
     cols_fill = {k: _colour_column([r.get(k) for r in ex_rows], good) for k, good, _ in keys if good is not None}
     body = [[r["label"]] + [fmt(r.get(k)) for k, _, fmt in keys] for r in ex_rows]
     fills = [[None] + [cols_fill[k][i] if k in cols_fill else None for k, _, _ in keys] for i in range(len(ex_rows))]
     total_row = [tot["label"]] + [fmt(tot.get(k)) for k, _, fmt in keys]
     parts.append(_section("Executive-wise", ["Executive", f">{AGED_A} Days", f">{AGED_B} Days",
                                              "Total Pending", f"Closures {day:%d/%m}", "CSS %"]
-                          + (["Coverage"] if show_coverage else []) + ["AMC"],
-                          [2.7, 1.05, 1.05, 1.35, 1.5, 1.05] + ([1.2] if show_coverage else []) + [0.9], body, fills, FULL,
+                          + (["Coverage"] if show_coverage else []),
+                          [2.7, 1.05, 1.05, 1.35, 1.5, 1.05] + ([1.2] if show_coverage else []), body, fills, FULL,
                           font=10.2, total=total_row))
 
     # 3) reasons | franchises with aged calls
@@ -3163,13 +3319,32 @@ def make_branch_summary_png(analysis: Dict[str, Any], show_coverage: bool = Fals
         for lab, n in (("HAPPY", fm["happy"]), ("OK", fm["ok"]), ("NOT HAPPY", fm["not_happy"])):
             fb_rows.append([lab, _num(n), f"{100.0 * n / t_:.0f}%"])
         fb_rows.append(["CSS %", "", _pct(fm.get("css_pct"))])
-    fb_fill = [[None, None, None]] * len(fb_rows)
-    fb_sec = _section("Customer feedback", ["Feedback", "Count", "Share"], [3.0, 1.2, 1.2], fb_rows, fb_fill, HALF)
+    nh_ids_all = [clean_text(t) for t in (fm.get("not_happy_tickets") or [])]
+    for r_ in fb_rows:
+        r_.append(", ".join(nh_ids_all) if (r_[0] == "NOT HAPPY" and nh_ids_all) else "")
+    fb_fill = [[None, None, None, None] for _ in fb_rows]
+    fb_sec = _section("Customer feedback", ["Feedback", "Count", "Share", "Not Happy ticket IDs"],
+                      [1.5, 0.8, 0.8, 3.6], fb_rows, fb_fill, HALF)
     parts.append(("row", [sa_sec, fb_sec]))
+
+    nh = analysis.get("not_happy_detail")
+    if nh is not None and not nh.empty:
+        scope_mode = analysis.get("scope_mode", "branch")
+        nh_cols = [("Ticket No", "Ticket No", 1.8), ("Franchise", "Franchise", 3.0), ("Executive", "Executive", 2.4),
+                   ("Technician", "Technician", 2.4), ("Call Type", "Call Type", 1.8)]
+        if scope_mode == "executive":
+            nh_cols = [c_ for c_ in nh_cols if c_[0] != "Executive"]
+        elif scope_mode == "franchise":
+            nh_cols = [c_ for c_ in nh_cols if c_[0] != "Franchise"]
+        nh_rows = [[clean_text(r[k]) for k, _, _ in nh_cols] for _, r in nh.iterrows()]
+        parts.append(_section(f"Not Happy tickets ({len(nh)})", [h for _, h, _ in nh_cols],
+                              [w for _, _, w in nh_cols], nh_rows, [[None] * len(nh_cols) for _ in nh_rows],
+                              FULL, font=10.2))
 
     # 5) footer notes
     dq = analysis.get("data_quality_metrics", {})
     notes = [
+        "Total Pending counts calls 2 days old or more (0- and 1-day calls are not included). "
         f"Pending leaves out Courtesy Visit / Dealer Defective calls ({int(dq.get('excluded_call_type_tickets', 0)):,}), "
         f"soft-closure / cancellation-request verification ({int(dq.get('cancellation_request_tickets_excluded', 0)):,}) and soft-closed tickets ({int(dq.get('soft_closed_tickets_excluded', 0)):,}). "
         "Closures leave out Courtesy Visit and Mandatory Calls. "
