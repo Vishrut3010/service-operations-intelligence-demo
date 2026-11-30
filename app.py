@@ -15,7 +15,7 @@ from service_ops_engine_v3 import (
     analyze_reports, parse_report, make_management_png, make_priority_png, scope_analysis,
     make_branch_summary_png, make_group_heatmap_png, make_top_pending_heatmap_png,
     make_sa_productivity_png, build_group_table, drilldown_calls, AGE_THRESHOLDS, EXEC_ALIASES,
-    FRANCHISE_ALIASES, find_col, clean_text,
+    FRANCHISE_ALIASES, find_col, clean_text, _colour_column, _pct, _num, HEADER_FILL,
 )
 
 import service_ops_engine_v3 as _engine_module
@@ -584,7 +584,6 @@ REPORT_LABELS = {
     "management": "Management Summary",
     "priority": "Oldest Pending Calls",
     "sa": "SA Productivity",
-    "drill": "Interactive Drill-down",
 }
 
 
@@ -636,39 +635,61 @@ def _show_calls_popup(title: str, calls: pd.DataFrame, group: str, key: str) -> 
         _DIALOG(title)(body)()
 
 
-def render_drilldown(va: dict, view_key: str, name_suffix: str) -> None:
-    """Click any number to see the calls behind it."""
-    mode = va.get("scope_mode", "branch")
-    if mode == "franchise":
-        group = "executive"
-    elif mode == "executive":
-        group = "franchise"
-    else:
-        choice = st.radio("Group by", ["Executive", "Franchise"], horizontal=True,
-                          key=f"drill_group_{view_key}_{name_suffix}")
-        group = choice.lower()
+def render_interactive_heatmap(va: dict, group: str, view_key: str, name_suffix: str, show_coverage: bool) -> None:
+    """The heatmap itself, drawn with live cells: click any call count to open the calls behind it."""
+    import html as _html
+
     table = build_group_table(va, group)
+    rows, total, day = table["rows"], table["total"], table["closure_day"]
     name = "Executive" if group == "executive" else "Franchise"
-    st.caption("Click any number to open the calls behind it. Total Pending adds the four age columns, so one call "
-               "can be counted in several columns - the pop-up shows how many times each call is counted.")
-    widths = [2.6, 1, 1, 1, 1, 1.4]
-    heads = [name] + [f">{t} Days" for _, t in AGE_THRESHOLDS] + ["Total Pending"]
-    for col, head in zip(st.columns(widths), heads):
-        col.markdown(f"**{head}**")
-    rows = list(table["rows"]) + [table["total"]]
-    for i, r in enumerate(rows):
-        is_total = i == len(rows) - 1
-        label_filter = None if is_total else r["label"]
+    # (key, header, high_is_good, formatter, age threshold for the pop-up; "n/a" = not clickable)
+    spec = [(k, f">{t} Days", False, _num, t) for k, t in AGE_THRESHOLDS]
+    spec.append(("pending", "Total Pending", False, _num, None))
+    spec.append(("closures", f"Closures {day:%d/%m}", True, _num, "n/a"))
+    spec.append(("css_pct", "CSS %", True, _pct, "n/a"))
+    if show_coverage:
+        spec.append(("coverage", "Coverage", True, _pct, "n/a"))
+    fills = {k: _colour_column([r.get(k) for r in rows], good) for k, _, good, _, _ in spec}
+
+    box = "border:1px solid #C4C9D0;color:#1F2328;text-align:center;padding:9px 4px;border-radius:4px;"
+
+    def cell_html(text: str, fill, bold: bool = False, left: bool = False) -> str:
+        align = "text-align:left;padding-left:10px;" if left else ""
+        return (f'<div style="background:{fill or "#FFFFFF"};{box}{align}font-weight:{700 if bold else 400};">'
+                f'{_html.escape(text)}</div>')
+
+    widths = [2.6] + [1] * len(spec)
+    css: list[str] = []
+    st.caption("Click any call count to open all the details of those calls. Total Pending adds the four age "
+               "columns, so one call can be counted in several columns.")
+    for col, head in zip(st.columns(widths), [name] + [h for _, h, _, _, _ in spec]):
+        col.markdown(cell_html(head, HEADER_FILL, bold=True), unsafe_allow_html=True)
+
+    body = list(enumerate(rows)) + [(len(rows), total)]
+    for i, r in body:
+        is_total = i == len(rows)
         cols = st.columns(widths)
-        cols[0].markdown(f"**{r['label']}**" if is_total else r["label"])
-        cells = [(k, t) for k, t in AGE_THRESHOLDS] + [("pending", None)]
-        for j, (k, threshold) in enumerate(cells):
-            value = int(r.get(k, 0) or 0)
-            key = f"dd_{view_key}_{name_suffix}_{group}_{i}_{k}"
-            if cols[j + 1].button(f"{value:,}", key=key, disabled=value == 0, use_container_width=True):
-                calls = drilldown_calls(va, group, label_filter, threshold)
+        cols[0].markdown(cell_html(r["label"], HEADER_FILL if is_total else None, bold=is_total, left=True),
+                         unsafe_allow_html=True)
+        for j, (k, _, _, fmt, threshold) in enumerate(spec):
+            fill = HEADER_FILL if is_total else fills[k][i] if i < len(fills[k]) else None
+            value = r.get(k)
+            if threshold == "n/a" or not value:
+                cols[j + 1].markdown(cell_html(fmt(value), fill, bold=is_total), unsafe_allow_html=True)
+                continue
+            key = f"hm_{view_key}_{name_suffix}_{group}_{i}_{k}".replace(" ", "_")
+            css.append(f".st-key-{key} button{{background:{fill or '#FFFFFF'} !important;border:1px solid #C4C9D0 !important;"
+                       f"min-height:40px;border-radius:4px !important;}}"
+                       f".st-key-{key} button p{{color:#1F2328 !important;-webkit-text-fill-color:#1F2328 !important;"
+                       f"font-weight:{700 if is_total else 400} !important;}}"
+                       f".st-key-{key} button:hover{{filter:brightness(.92);border-color:#D6424E !important;}}")
+            if cols[j + 1].button(f"{int(value):,}", key=key, use_container_width=True):
+                calls = drilldown_calls(va, group, None if is_total else r["label"], threshold)
                 what = "Total Pending" if threshold is None else f"older than {threshold} days"
                 _show_calls_popup(f"{r['label']} · {what}", calls, group, key)
+    if css:
+        st.markdown("<style>" + "".join(css) + "</style>", unsafe_allow_html=True)
+    st.caption("Colour scale per column: green = better, red = worse. Total Pending = sum of the age columns.")
 
 
 def render_outputs(view_analysis: dict, view_key: str, name_suffix: str = "") -> None:
@@ -682,7 +703,6 @@ def render_outputs(view_analysis: dict, view_key: str, name_suffix: str = "") ->
         options.insert(0, "executive")
     if mode in {"branch", "executive"}:
         options.insert(1 if "executive" in options else 0, "franchise")
-    options.append("drill")
     if mode == "franchise":
         options.append("sa")          # SA productivity lives only under the Franchise view
 
@@ -692,9 +712,6 @@ def render_outputs(view_analysis: dict, view_key: str, name_suffix: str = "") ->
     )
     pick = st.radio("Report", options, format_func=REPORT_LABELS.get, horizontal=True,
                     key=f"report_pick_{view_key}_{name_suffix}", label_visibility="collapsed")
-    if pick == "drill":
-        render_drilldown(view_analysis, view_key, name_suffix)
-        return
     show_coverage = st.checkbox("Include coverage column", value=False,
                                 key=f"show_cov_{view_key}_{name_suffix}")
 
@@ -730,7 +747,10 @@ def render_outputs(view_analysis: dict, view_key: str, name_suffix: str = "") ->
         type="primary",
         key=f"download_{pick}_{view_key}_{name_suffix}",
     )
-    st.image(png, use_container_width=True)
+    if pick in {"executive", "franchise"}:
+        render_interactive_heatmap(view_analysis, pick, view_key, name_suffix, show_coverage)
+    else:
+        st.image(png, use_container_width=True)
 
 
 # The latest file of each report type is picked automatically (no confirmation step).
