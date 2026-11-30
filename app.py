@@ -981,7 +981,15 @@ else:
 if base_analysis is not None:
     try:
         from problem_finder import render_problem_finder
-        render_problem_finder(st, get_scoped_analysis(base_analysis, "branch"))
+        # Follow the open tab: branch, the selected franchise, or the selected executive.
+        _pf_mode, _pf_sel = "branch", ""
+        if view_choice == "Franchise-wise" and st.session_state.get("selected_franchise"):
+            _pf_mode, _pf_sel = "franchise", st.session_state["selected_franchise"]
+        elif view_choice == "Executive-wise" and st.session_state.get("selected_executive"):
+            _pf_mode, _pf_sel = "executive", st.session_state["selected_executive"]
+        _pf_branch = get_scoped_analysis(base_analysis, "branch")
+        _pf_view = _pf_branch if _pf_mode == "branch" else get_scoped_analysis(base_analysis, _pf_mode, _pf_sel)
+        render_problem_finder(st, _pf_view, _pf_branch)
     except Exception as _pf_exc:
         st.caption(f"Problem Finder is unavailable ({type(_pf_exc).__name__}).")
 

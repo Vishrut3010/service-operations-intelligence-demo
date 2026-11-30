@@ -32,12 +32,37 @@ def _names(items: List[str]) -> str:
     return ", ".join(items[:-1]) + " and " + items[-1] if len(items) > 1 else (items[0] if items else "")
 
 
-def find_problems(va: Dict[str, Any]) -> Dict[str, Any]:
-    """va = the branch-scope analysis. Returns {'headlines': [...], 'franchises': df, 'technicians': df,
-    'executives': df, 'feedback': df, 'notes': [...]}."""
+def _rank_in_branch(branch_va: Optional[Dict[str, Any]], col: str, name: str):
+    """(rank, of, aged_calls, share%) of one franchise/executive among the whole branch by calls older than AGED."""
+    try:
+        bp = branch_va["priorities"]
+        days = pd.to_numeric(bp["Days Old"], errors="coerce").fillna(0)
+        names = _text(bp, col, "Unspecified")
+        aged = names[days > AGED].value_counts()
+        full = pd.Series({n: int(aged.get(n, 0)) for n in names.unique()}).sort_values(ascending=False, kind="stable")
+        order = [norm(x) for x in full.index]
+        if norm(name) not in order:
+            return None
+        tot = int(full.sum())
+        mine = int(full.iloc[order.index(norm(name))])
+        return order.index(norm(name)) + 1, len(full), mine, _pct(mine, tot)
+    except Exception:
+        return None
+
+
+def find_problems(va: Dict[str, Any], branch_va: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """va = analysis for the open tab (branch, one franchise or one executive). branch_va = the whole-branch
+    analysis, used only to say how this franchise/executive ranks against the others.
+    Returns {'headlines': [...], tables..., 'notes': [...]}."""
     out: Dict[str, Any] = {"headlines": [], "notes": [], "franchises": pd.DataFrame(),
                            "technicians": pd.DataFrame(), "executives": pd.DataFrame(),
-                           "feedback": pd.DataFrame()}
+                           "feedback": pd.DataFrame(), "oldest": pd.DataFrame()}
+    detail: List[str] = []                      # long-form lines (kept for reference, not shown)
+    stuck_n = idle_n = unassigned_n = 0
+    rk = None
+    mode = va.get("scope_mode", "branch")
+    scope_name = clean_text(va.get("scope_selection", ""))
+    whose = {"branch": "the branch's", "franchise": "this franchise's", "executive": "this executive's"}.get(mode, "the branch's")
     pr = va.get("priorities")
     if pr is None or pr.empty:
         out["headlines"].append("There are no active pending calls in the uploaded data, so there is nothing to flag.")
@@ -52,9 +77,16 @@ def find_problems(va: Dict[str, Any]) -> Dict[str, Any]:
     d["a7"] = d["days"] > VERY_AGED
 
     total, n4, n7 = len(d), int(d["a4"].sum()), int(d["a7"].sum())
-    out["headlines"].append(
-        f"**{total:,}** active pending calls: **{n4:,}** older than {AGED} days ({_pct(n4, total):.0f}%) and "
+    where = {"branch": "", "franchise": f" for **{scope_name}**", "executive": f" for **{scope_name}**"}.get(mode, "")
+    detail.append(
+        f"**{total:,}** active pending calls{where}: **{n4:,}** older than {AGED} days ({_pct(n4, total):.0f}%) and "
         f"**{n7:,}** older than {VERY_AGED} days ({_pct(n7, total):.0f}%).")
+    if mode in {"franchise", "executive"} and branch_va is not None:
+        rk = _rank_in_branch(branch_va, "Franchise Name" if mode == "franchise" else "Service Executive Name", scope_name)
+        if rk:
+            detail.append(
+                f"Across the branch it ranks **#{rk[0]} of {rk[1]}** for calls older than {AGED} days, holding "
+                f"{rk[2]} of them ({rk[3]:.0f}% of the branch's aged calls).")
 
     # ------------------------------------------------------------------ franchises
     try:
@@ -63,6 +95,7 @@ def find_problems(va: Dict[str, Any]) -> Dict[str, Any]:
     except Exception:
         gt_rows = {}
     f = d.groupby("fr").agg(pending=("days", "size"), a4=("a4", "sum"), a7=("a7", "sum")).reset_index()
+    one_franchise = (mode == "franchise")
     f["share4"] = f["a4"].map(lambda v: _pct(v, n4))
     rows = []
     for _, r in f.iterrows():
@@ -76,14 +109,22 @@ def find_problems(va: Dict[str, Any]) -> Dict[str, Any]:
         })
     fr_df = pd.DataFrame(rows).sort_values([f">{AGED} days", f">{VERY_AGED} days", "Pending"],
                                            ascending=False, kind="stable").reset_index(drop=True)
-    out["franchises"] = fr_df
+    if not one_franchise:
+        out["franchises"] = fr_df
 
-    if n4:
+    if one_franchise:
+        r0 = fr_df.iloc[0]
+        cl = r0["Closures (latest day)"]
+        if cl is not None and not pd.isna(cl):
+            detail.append(
+                f"Latest-day closures: **{int(cl)}** against **{int(r0['Pending'])}** pending calls"
+                + (f" (pending is {int(r0['Pending']) / cl:.1f}× a day's closures)." if cl else " (no closures recorded)."))
+    elif n4:
         top3 = fr_df.head(3)
         top3 = top3[top3[f">{AGED} days"] > 0]
         held = int(top3[f">{AGED} days"].sum())
-        out["headlines"].append(
-            f"**{len(top3)} franchise(s) hold {_pct(held, n4):.0f}% of all calls older than {AGED} days:** "
+        detail.append(
+            f"**{len(top3)} franchise(s) hold {_pct(held, n4):.0f}% of {whose} calls older than {AGED} days:** "
             + _names([f"{r['Franchise']} ({int(r[f'>{AGED} days'])})" for _, r in top3.iterrows()]) + ".")
         worst = fr_df.iloc[0]
         line = (f"Worst franchise by aged calls: **{worst['Franchise']}** with {int(worst[f'>{AGED} days'])} calls older than "
@@ -93,11 +134,12 @@ def find_problems(va: Dict[str, Any]) -> Dict[str, Any]:
             line += f" Its pending calls equal {ratio:.1f}× its closures on the latest day."
         elif worst["Closures (latest day)"] == 0:
             line += " It recorded no closures on the latest day."
-        out["headlines"].append(line)
+        detail.append(line)
 
     stuck = fr_df[(fr_df["Pending"] > 0) & (fr_df["Closures (latest day)"] == 0)]
-    if len(stuck):
-        out["headlines"].append(
+    stuck_n = 0 if one_franchise else len(stuck)
+    if len(stuck) and not one_franchise:
+        detail.append(
             f"{len(stuck)} franchise(s) have pending calls but recorded **no closures** on the latest day: "
             + _names(stuck["Franchise"].head(5).tolist()) + ("…" if len(stuck) > 5 else "") + ".")
 
@@ -133,14 +175,15 @@ def find_problems(va: Dict[str, Any]) -> Dict[str, Any]:
             top = t_df.head(TOP_N)
             top = top[top[f">{AGED} days"] > 0]
             first = t_df.iloc[0]
-            out["headlines"].append(
+            detail.append(
                 f"Technician holding the most aged calls: **{first['Technician']}** ({first['Franchise']}) with "
-                f"{int(first[f'>{AGED} days'])} calls older than {AGED} days, {first[f'Share of all >{AGED} days (%)']:.0f}% of the branch total. "
+                f"{int(first[f'>{AGED} days'])} calls older than {AGED} days, {first[f'Share of all >{AGED} days (%)']:.0f}% of {whose} aged calls. "
                 f"The top {len(top)} technicians together hold {_pct(int(top[f'>{AGED} days'].sum()), n4):.0f}%.")
         if done_lookup is not None:
             idle = t_df[(t_df[f">{AGED} days"] >= 3) & (t_df["Calls done today"].fillna(0) < TARGET)].head(TOP_N)
+            idle_n = len(idle)
             if len(idle):
-                out["headlines"].append(
+                detail.append(
                     f"Technicians with 3+ aged calls who completed fewer than {TARGET} calls today: "
                     + _names([f"{r['Technician']} ({int(r[f'>{AGED} days'])} aged, {int(r['Calls done today'] or 0)} done)"
                               for _, r in idle.iterrows()]) + ".")
@@ -153,9 +196,10 @@ def find_problems(va: Dict[str, Any]) -> Dict[str, Any]:
         out["notes"].append("'Calls done today' counts only technicians with a recorded completion; 0 means none was recorded.")
 
     unassigned = d[d["tech"].eq("") & (d["days"] > NO_TECH_AGE)]
+    unassigned_n = len(unassigned)
     if len(unassigned):
         by_fr = unassigned.groupby("fr").size().sort_values(ascending=False)
-        out["headlines"].append(
+        detail.append(
             f"**{len(unassigned):,}** calls older than {NO_TECH_AGE} days have **no technician assigned**, mostly in "
             + _names([f"{k} ({v})" for k, v in by_fr.head(3).items()]) + ".")
 
@@ -166,10 +210,11 @@ def find_problems(va: Dict[str, Any]) -> Dict[str, Any]:
     e_df = e.rename(columns={"ex": "Executive", "pending": "Pending", "a4": f">{AGED} days", "a7": f">{VERY_AGED} days",
                              "franchises": "Franchises", "share4": f"Share of all >{AGED} days (%)"})
     e_df = e_df.sort_values([f">{AGED} days", f">{VERY_AGED} days", "Pending"], ascending=False, kind="stable").reset_index(drop=True)
-    out["executives"] = e_df
-    if n4 and len(e_df) > 1 and e_df[f">{AGED} days"].iloc[0] > 0:
+    if mode == "branch":
+        out["executives"] = e_df
+    if mode == "branch" and n4 and len(e_df) > 1 and e_df[f">{AGED} days"].iloc[0] > 0:
         r = e_df.iloc[0]
-        out["headlines"].append(
+        detail.append(
             f"Executive with the largest aged backlog: **{r['Executive']}**, {int(r[f'>{AGED} days'])} calls older than {AGED} days "
             f"({r[f'Share of all >{AGED} days (%)']:.0f}% of the branch) across {int(r['Franchises'])} franchise(s).")
 
@@ -186,21 +231,78 @@ def find_problems(va: Dict[str, Any]) -> Dict[str, Any]:
         ranked = fb_df[fb_df["Feedback received"] >= MIN_FEEDBACK]
         if not ranked.empty:
             low = ranked.iloc[0]
-            out["headlines"].append(
+            detail.append(
                 f"Lowest customer satisfaction: **{low['Franchise']}** with CSS {low['CSS %']:.0f}% from {int(low['Feedback received'])} feedback "
                 f"({int(low['Not Happy'])} Not Happy).")
         most_nh = fb_df.sort_values("Not Happy", ascending=False, kind="stable").iloc[0]
         if most_nh["Not Happy"] > 0:
-            out["headlines"].append(f"Most Not Happy feedback: **{most_nh['Franchise']}** ({int(most_nh['Not Happy'])}).")
+            detail.append(f"Most Not Happy feedback: **{most_nh['Franchise']}** ({int(most_nh['Not Happy'])}).")
         out["notes"].append(f"CSS ranking only includes franchises with at least {MIN_FEEDBACK} feedback entries.")
+
+    if mode in {"franchise", "executive"}:
+        cols = [c for c in ["Ticket No", "Days Old", "Customer Name", "Franchise Name", "Technician Name", "Status"] if c in d.columns]
+        if mode == "franchise":
+            cols = [c for c in cols if c != "Franchise Name"]
+        old = d.sort_values("days", ascending=False, kind="stable").head(10)[cols].copy()
+        for c in cols:
+            old[c] = old[c].map(clean_text)
+        out["oldest"] = old.reset_index(drop=True)
+
+    # ------------------------------------------------------------------ short summary (what the user sees)
+    short: List[str] = []
+    short.append(f"**{total:,}** pending{where} · **{n4:,}** older than {AGED} days ({_pct(n4, total):.0f}%) · "
+                 f"**{n7:,}** older than {VERY_AGED} ({_pct(n7, total):.0f}%)")
+    if rk:
+        short.append(f"Ranks **#{rk[0]} of {rk[1]}** for aged calls ({rk[3]:.0f}% of the branch's)")
+    frs = out["franchises"]
+    if isinstance(frs, pd.DataFrame) and not frs.empty and n4 and frs[f">{AGED} days"].iloc[0] > 0:
+        top3 = frs.head(3)
+        line = (f"Worst franchise: **{frs['Franchise'].iloc[0]}** ({int(frs[f'>{AGED} days'].iloc[0])} aged); "
+                f"top 3 hold {_pct(int(top3[f'>{AGED} days'].sum()), n4):.0f}%")
+        if stuck_n:
+            line += f" · {stuck_n} with no closures on the latest day"
+        short.append(line)
+    if mode == "franchise" and not fr_df.empty:
+        cl = fr_df.iloc[0]["Closures (latest day)"]
+        if cl is not None and not pd.isna(cl):
+            short.append(f"Latest-day closures: **{int(cl)}** vs **{int(fr_df.iloc[0]['Pending'])}** pending")
+    tdf = out["technicians"]
+    if isinstance(tdf, pd.DataFrame) and not tdf.empty and n4 and tdf[f">{AGED} days"].iloc[0] > 0:
+        t0 = tdf.iloc[0]
+        line = f"Top technician: **{t0['Technician']}** ({int(t0[f'>{AGED} days'])} aged, {t0[f'Share of all >{AGED} days (%)']:.0f}%)"
+        if idle_n:
+            line += f" · {idle_n} technician(s) with 3+ aged calls under the {TARGET}-call target"
+        short.append(line)
+    if unassigned_n:
+        short.append(f"**{unassigned_n:,}** calls older than {NO_TECH_AGE} days have no technician")
+    exs = out["executives"]
+    if isinstance(exs, pd.DataFrame) and len(exs) > 1 and n4 and exs[f">{AGED} days"].iloc[0] > 0:
+        e0 = exs.iloc[0]
+        short.append(f"Top executive: **{e0['Executive']}** ({int(e0[f'>{AGED} days'])} aged, {e0[f'Share of all >{AGED} days (%)']:.0f}%)")
+    fbk = out["feedback"]
+    if isinstance(fbk, pd.DataFrame) and not fbk.empty:
+        ranked = fbk[fbk["Feedback received"] >= MIN_FEEDBACK]
+        parts = []
+        if not ranked.empty:
+            parts.append(f"Lowest CSS: **{ranked.iloc[0]['Franchise']}** {ranked.iloc[0]['CSS %']:.0f}%")
+        nh = fbk.sort_values("Not Happy", ascending=False, kind="stable").iloc[0]
+        if nh["Not Happy"] > 0:
+            parts.append(f"most Not Happy: **{nh['Franchise']}** ({int(nh['Not Happy'])})")
+        if parts:
+            short.append(" · ".join(parts))
+    out["headlines"] = short
+    out["detail"] = detail
 
     out["notes"].append("This shows where the numbers are concentrated, not why. Pending Reason is mostly unmarked, "
                         "so no cause is inferred.")
     return out
 
 
-def render_problem_finder(st, va: Dict[str, Any]) -> None:
-    """Button-triggered section for app.py. Always analyses the whole branch."""
+def render_problem_finder(st, va: Dict[str, Any], branch_va: Optional[Dict[str, Any]] = None) -> None:
+    """Button-triggered section for app.py. Analyses whatever scope va holds (branch / franchise / executive)."""
+    mode = va.get("scope_mode", "branch")
+    scope_txt = {"branch": "the whole branch", "franchise": f"franchise {clean_text(va.get('scope_selection', ''))}",
+                 "executive": f"executive {clean_text(va.get('scope_selection', ''))}"}.get(mode, "the whole branch")
     st.markdown("---")
     show = st.session_state.get("_pf_show", False)
     c1, c2 = st.columns([1, 4])
@@ -208,20 +310,20 @@ def render_problem_finder(st, va: Dict[str, Any]) -> None:
         if c1.button("🔎 Find problems", key="pf_open", use_container_width=True):
             st.session_state["_pf_show"] = True
             st.rerun()
-        c2.caption("Reads the uploaded data for the whole branch and ranks the franchises, technicians and executives "
-                   "holding the most aged calls.")
+        c2.caption(f"Reads the uploaded data for {scope_txt} and ranks who is holding the most aged calls. "
+                   "It follows the tab and selection above.")
         return
     if c1.button("Hide", key="pf_close", use_container_width=True):
         st.session_state["_pf_show"] = False
         st.rerun()
-    c2.caption("Whole-branch view, based on the uploaded data.")
+    c2.caption(f"Showing {scope_txt}.")
 
-    res = find_problems(va)
+    res = find_problems(va, branch_va)
     st.subheader("Problem Finder")
     for line in res["headlines"]:
         st.markdown(f"- {line}")
 
-    sections = [("Franchises (most aged calls first)", "franchises"), ("Technicians / SAs (most aged calls first)", "technicians"),
+    sections = [("Oldest pending calls (top 10)", "oldest"), ("Franchises (most aged calls first)", "franchises"), ("Technicians / SAs (most aged calls first)", "technicians"),
                 ("Executives (most aged calls first)", "executives"), ("Customer feedback by franchise (lowest CSS first)", "feedback")]
     for title, key in sections:
         df = res[key]
