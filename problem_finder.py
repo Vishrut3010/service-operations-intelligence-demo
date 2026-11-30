@@ -56,7 +56,7 @@ def find_problems(va: Dict[str, Any], branch_va: Optional[Dict[str, Any]] = None
     Returns {'headlines': [...], tables..., 'notes': [...]}."""
     out: Dict[str, Any] = {"headlines": [], "notes": [], "franchises": pd.DataFrame(),
                            "technicians": pd.DataFrame(), "executives": pd.DataFrame(),
-                           "feedback": pd.DataFrame(), "oldest": pd.DataFrame()}
+                           "feedback": pd.DataFrame()}
     detail: List[str] = []                      # long-form lines (kept for reference, not shown)
     stuck_n = idle_n = unassigned_n = 0
     rk = None
@@ -239,15 +239,6 @@ def find_problems(va: Dict[str, Any], branch_va: Optional[Dict[str, Any]] = None
             detail.append(f"Most Not Happy feedback: **{most_nh['Franchise']}** ({int(most_nh['Not Happy'])}).")
         out["notes"].append(f"CSS ranking only includes franchises with at least {MIN_FEEDBACK} feedback entries.")
 
-    if mode in {"franchise", "executive"}:
-        cols = [c for c in ["Ticket No", "Days Old", "Customer Name", "Franchise Name", "Technician Name", "Status"] if c in d.columns]
-        if mode == "franchise":
-            cols = [c for c in cols if c != "Franchise Name"]
-        old = d.sort_values("days", ascending=False, kind="stable").head(10)[cols].copy()
-        for c in cols:
-            old[c] = old[c].map(clean_text)
-        out["oldest"] = old.reset_index(drop=True)
-
     # ------------------------------------------------------------------ short summary (what the user sees)
     short: List[str] = []
     short.append(f"**{total:,}** pending{where} · **{n4:,}** older than {AGED} days ({_pct(n4, total):.0f}%) · "
@@ -323,7 +314,7 @@ def render_problem_finder(st, va: Dict[str, Any], branch_va: Optional[Dict[str, 
     for line in res["headlines"]:
         st.markdown(f"- {line}")
 
-    sections = [("Oldest pending calls (top 10)", "oldest"), ("Franchises (most aged calls first)", "franchises"), ("Technicians / SAs (most aged calls first)", "technicians"),
+    sections = [("Franchises (most aged calls first)", "franchises"), ("Technicians / SAs (most aged calls first)", "technicians"),
                 ("Executives (most aged calls first)", "executives"), ("Customer feedback by franchise (lowest CSS first)", "feedback")]
     for title, key in sections:
         df = res[key]

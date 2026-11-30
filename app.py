@@ -757,6 +757,41 @@ if _FRAGMENT is not None:
     render_interactive_heatmap = _FRAGMENT(render_interactive_heatmap)
 
 
+def render_top20_table(va: dict) -> None:
+    """Top 20 oldest pending calls as a native table (same plain layout as the Problem Finder tables)."""
+    mode = va.get("scope_mode", "branch")
+    top = va.get("top20")
+    if top is None or top.empty:
+        st.info("No pending calls to show.")
+        return
+    cols = [("Order", "No."), ("Ticket No", "Ticket No"), ("Days Old", "Days Old"), ("Customer Name", "Customer Name"),
+            ("Franchise Name", "Franchise Name"), ("Service Executive Name", "Service Executive Name"),
+            ("Technician Name", "Technician Name"), ("Call Type", "Call Type"), ("Status", "Status")]
+    if mode == "branch":
+        cols.append(("Executive % of Top 20", "Exec. % of Top 20"))
+    elif mode == "executive":
+        cols.append(("Franchise % of Top 20", "Franchise % of Top 20"))
+    if mode == "executive":
+        cols = [c for c in cols if c[0] != "Service Executive Name"]
+    elif mode == "franchise":
+        cols = [c for c in cols if c[0] != "Franchise Name"]
+    data = top.head(20)
+    table = pd.DataFrame(index=range(len(data)))
+    for src, label in [c for c in cols if c[0] in data.columns]:
+        vals = []
+        for v in data[src].tolist():
+            text = clean_text(v)
+            if src.endswith("% of Top 20") and text:
+                try:
+                    text = f"{float(text):.1f}%"
+                except (TypeError, ValueError):
+                    pass
+            vals.append(text)
+        table[label] = vals
+    st.caption("20 oldest pending calls, ordered by call age (oldest first).")
+    st.dataframe(table, hide_index=True, use_container_width=True, height=min(40 + 35 * len(table), 760))
+
+
 def render_outputs(view_analysis: dict, view_key: str, name_suffix: str = "") -> None:
     if view_analysis["current_unique_tickets"] <= 0:
         st.info("No active pending calls match this selection. Try another franchise or executive.")
@@ -791,6 +826,23 @@ def render_outputs(view_analysis: dict, view_key: str, name_suffix: str = "") ->
             if png_key not in png_cache:
                 with st.spinner("Drawing image…"):
                     png_cache[png_key] = _build_report_png(pick, view_analysis, show_coverage)
+            st.download_button(
+                label=f"↓  Download {REPORT_LABELS[pick]}", data=png_cache[png_key],
+                file_name=f"{pick}_{view_key}{name_suffix}_{view_analysis['analysis_date'].isoformat()}.png",
+                mime="image/png", use_container_width=True, type="primary",
+                key=f"download_{pick}_{view_key}_{name_suffix}")
+        return
+
+    if pick == "top":
+        # Live table first; the PNG is only drawn if you ask for it.
+        render_top20_table(view_analysis)
+        png_key = (upload_fingerprint, view_key, name_suffix, str(view_analysis.get("analysis_date", "")),
+                   int(view_analysis.get("current_unique_tickets", 0)), pick, False, ENGINE_VERSION)
+        png_cache = st.session_state.setdefault("_report_png_cache", {})
+        if png_key in png_cache or st.button("↓  Create PNG to download", key=f"mkpng_{pick}_{view_key}_{name_suffix}"):
+            if png_key not in png_cache:
+                with st.spinner("Drawing image…"):
+                    png_cache[png_key] = _build_report_png(pick, view_analysis, False)
             st.download_button(
                 label=f"↓  Download {REPORT_LABELS[pick]}", data=png_cache[png_key],
                 file_name=f"{pick}_{view_key}{name_suffix}_{view_analysis['analysis_date'].isoformat()}.png",
