@@ -926,7 +926,7 @@ elif view_choice == "Franchise-wise":
                 )
                 st.caption(
                     "Daily Service Ambassador productivity counts distinct resolved/closed tickets "
-                    "with a valid closure timestamp on the selected report date; target is 6 calls per observed SA."
+                    "with a valid closure timestamp on today's date; target is 6 calls per observed SA."
                 )
                 render_outputs(franchise_analysis, "franchise", safe_filename(selected_franchise))
             except Exception as exc:

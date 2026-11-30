@@ -2041,8 +2041,11 @@ def scope_analysis(analysis: Dict[str, Any], scope_mode: str = "branch", selecti
 
     # Daily Service Ambassador output is scoped consistently in all three views.
     # It uses exact completion dates and the six-call daily mandate.
+    # SA productivity is a daily figure for TODAY's date (the machine's current date), not the report's end date.
+    sa_today = date.today()
+    scoped["sa_analysis_date"] = sa_today
     productivity_hierarchy, productivity_hierarchy_note = _service_ambassador_target_hierarchy(
-        analysis.get("reports", []), analysis.get("analysis_date", date.today()), priorities,
+        analysis.get("reports", []), sa_today, priorities,
         scope_mode=mode, selection=clean_text(selection),
         selected_report_order=analysis.get("selected_report_orders", {}).get("soft_closure"),
         selected_calls_report_order=analysis.get("selected_report_orders", {}).get("calls_registered"),
@@ -2053,7 +2056,7 @@ def scope_analysis(analysis: Dict[str, Any], scope_mode: str = "branch", selecti
 
     if mode == "franchise":
         productivity, productivity_note = _service_ambassador_productivity(
-            analysis.get("reports", []), clean_text(selection), analysis.get("analysis_date", date.today()),
+            analysis.get("reports", []), clean_text(selection), sa_today,
             selected_report_order=analysis.get("selected_report_orders", {}).get("soft_closure"),
             selected_calls_report_order=analysis.get("selected_report_orders", {}).get("calls_registered"),
         )
@@ -2670,7 +2673,7 @@ def make_sa_productivity_png(analysis: Dict[str, Any]) -> bytes:
     """Franchise view tab: service ambassador (SA) productivity against the daily target."""
     scope = analysis.get("scope_label", "Hyderabad Branch")
     mode = analysis.get("scope_mode", "branch")
-    day = analysis["analysis_date"]
+    day = analysis.get("sa_analysis_date", analysis["analysis_date"])
     frame = analysis.get("sa_productivity_hierarchy", pd.DataFrame())
     note = clean_text(analysis.get("sa_productivity_hierarchy_note", ""))
     subtitle = f"{scope}  |  Closures on {_date_label(day)}"
