@@ -977,6 +977,14 @@ else:
 
 
 
+# Problem Finder add-on: button-triggered, read-only, isolated so it can never break the views above.
+if base_analysis is not None:
+    try:
+        from problem_finder import render_problem_finder
+        render_problem_finder(st, get_scoped_analysis(base_analysis, "branch"))
+    except Exception as _pf_exc:
+        st.caption(f"Problem Finder is unavailable ({type(_pf_exc).__name__}).")
+
 _tm = st.session_state.get("_timings")
 if _tm:
     st.caption("⏱ last timings (s): " + " · ".join(f"{k} {v}" for k, v in _tm.items()))
