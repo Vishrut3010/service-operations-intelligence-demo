@@ -2070,7 +2070,7 @@ def make_priority_png(analysis: Dict[str, Any]) -> bytes:
     selection = clean_text(analysis.get("scope_selection", ""))
     data = analysis["top20"].copy().head(20)
     snap = analysis["current_pending_report"]["snapshot_dt"]
-    fig = plt.figure(figsize=(21, 11.2), dpi=160, facecolor="#FFFFFF")
+    fig = plt.figure(figsize=(21, 11.2), dpi=DRAW_DPI, facecolor="#FFFFFF")
 
     if mode == "franchise":
         title = f"Pending calls — {selection}: 20 oldest tickets"
@@ -2254,7 +2254,7 @@ def make_management_png(analysis: Dict[str, Any]) -> bytes:
     mode = analysis.get("scope_mode", "branch")
     selection = clean_text(analysis.get("scope_selection", ""))
 
-    fig = plt.figure(figsize=(16, 10.5), dpi=180, facecolor=page)
+    fig = plt.figure(figsize=(16, 10.5), dpi=DRAW_DPI + 20, facecolor=page)
     if mode == "franchise":
         heading = "SERVICE OPERATIONS | FRANCHISE DAILY UPDATE"
         scope_subtitle = f"Franchise: {selection}"
@@ -2773,6 +2773,7 @@ TEXT = "#1F2328"
 
 # ">3 Days" / ">4 Days" columns = MORE THAN 3 / 4 days (strictly greater), as in the IFB Pending Call Bot.
 AGED_A, AGED_B, AGED_C, AGED_D = 2, 3, 4, 7
+DRAW_DPI = 110   # report image resolution: ~2x faster to draw than 160, still sharp on screen
 
 
 def _age_band(days: pd.Series) -> pd.Series:
@@ -3074,17 +3075,22 @@ def _draw_table(title: str, subtitle: str, headers: List[str], widths: List[floa
     line_in = font * 1.28 / 72.0                      # one text line, in inches
 
     # ---- measure: wrap every cell, then size each row to its tallest cell
-    mfig = plt.figure(figsize=(W + 2 * pad, 4), dpi=160)
+    mfig = plt.figure(figsize=(W + 2 * pad, 4), dpi=DRAW_DPI)
     max_ax = mfig.add_axes([0, 0, 1, 1])
     mrend = mfig.canvas.get_renderer()
     px_per_in = mfig.dpi
+
+    wrap_memo: Dict[Any, List[str]] = {}
 
     def wrap_row(vals: List[str], bold: bool) -> Tuple[List[List[str]], float]:
         kw = dict(fontsize=font, fontweight="bold" if bold else "normal")
         cells = []
         for c, v in enumerate(vals):
             max_px = (widths[c] - 0.16) * px_per_in
-            cells.append(_wrap_cell(max_ax, mrend, str(v), max_px, **kw))
+            mk = (str(v), bold, round(max_px, 1))
+            if mk not in wrap_memo:
+                wrap_memo[mk] = _wrap_cell(max_ax, mrend, str(v), max_px, **kw)
+            cells.append(wrap_memo[mk])
         n = max(len(x) for x in cells)
         return cells, max(row_h, n * line_in + 0.14)
 
@@ -3102,7 +3108,7 @@ def _draw_table(title: str, subtitle: str, headers: List[str], widths: List[floa
     title_h = 0.78 if subtitle else 0.50
     foot_h = (0.22 + 0.19 * len(foot_lines)) if foot_lines else 0.02
     H = title_h + head_h + sum(body_hs) + total_h + foot_h + pad
-    fig = plt.figure(figsize=(W + 2 * pad, H + pad), dpi=160, facecolor="white")
+    fig = plt.figure(figsize=(W + 2 * pad, H + pad), dpi=DRAW_DPI, facecolor="white")
     ax = fig.add_axes([0, 0, 1, 1])
     ax.set_xlim(0, (W + 2 * pad) * scale)
     ax.set_ylim((H + pad) * scale, 0)
@@ -3281,7 +3287,7 @@ def _text_png(lines: List[str], width_in: float, size: float = 8.2) -> bytes:
         wrapped.extend(textwrap.wrap(line, chars) or [""])
     lines = wrapped
     h = 0.12 + 0.21 * len(lines)
-    fig = plt.figure(figsize=(width_in, h), dpi=160, facecolor="white")
+    fig = plt.figure(figsize=(width_in, h), dpi=DRAW_DPI, facecolor="white")
     for i, line in enumerate(lines):
         fig.text(0.18 / width_in, 1 - (0.14 + 0.21 * i) / h, line, fontsize=size, color="#5B6570", va="center")
     buf = io.BytesIO()

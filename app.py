@@ -472,9 +472,11 @@ def parse_uploaded_files(files) -> tuple[list[dict], list[str]]:
         except Exception as exc:
             errors.append(f"{file.name}: {exc}")
     return reports, errors
-@st.cache_data(show_spinner=False, max_entries=4)
-def cached_parse_reports(file_items: tuple[tuple[str, bytes], ...]):
-    """Parse each uploaded file once; date selection and view changes reuse the result."""
+@st.cache_resource(show_spinner=False, max_entries=4)
+def cached_parse_reports(fingerprint: str, _files):
+    """Parse each uploaded file once. Keyed by a short fingerprint (the file bytes are never re-hashed or
+    copied on a rerun), and the same objects are handed back instantly."""
+    file_items = tuple((f.name, f.getvalue()) for f in _files)
     reports: list[dict] = []
     errors: list[str] = []
     for idx, (filename, raw) in enumerate(file_items):
@@ -538,11 +540,11 @@ def latest_candidates_for_type(reports: list[dict], report_type: str, cutoff_dat
     return default, candidates, True
 
 
-@st.cache_data(show_spinner=False, max_entries=8)
-def cached_analyze_selected(file_items: tuple[tuple[str, bytes], ...],
+@st.cache_resource(show_spinner=False, max_entries=8)
+def cached_analyze_selected(fingerprint: str, _files,
                            selected_orders_tuple: tuple[tuple[str, int], ...],
                            analysis_date_text: str):
-    reports, errors = cached_parse_reports(file_items)
+    reports, errors = cached_parse_reports(fingerprint, _files)
     selected_orders = {str(k): int(v) for k, v in selected_orders_tuple}
     try:
         from datetime import date as _date
@@ -569,7 +571,10 @@ def get_scoped_analysis(base_analysis: dict, scope_mode: str, selection: str = "
     key = (fingerprint, scope_mode, selection)
     if key in cache:
         return cache[key]
+    import time as _t
+    _t0 = _t.perf_counter()
     result = scope_analysis(base_analysis, scope_mode, selection)
+    st.session_state.setdefault("_timings", {})[f"scope {scope_mode}"] = round(_t.perf_counter() - _t0, 2)
     cache[key] = result
     # Bound session memory when executives move through many franchises.
     while len(cache) > 18:
@@ -588,6 +593,15 @@ REPORT_LABELS = {
 
 
 def _build_report_png(key: str, va: dict, show_coverage: bool) -> bytes:
+    import time as _t
+    _t0 = _t.perf_counter()
+    try:
+        return _build_report_png_inner(key, va, show_coverage)
+    finally:
+        st.session_state.setdefault("_timings", {})[f"draw {key}"] = round(_t.perf_counter() - _t0, 2)
+
+
+def _build_report_png_inner(key: str, va: dict, show_coverage: bool) -> bytes:
     if key == "priority":
         return make_priority_png(va)
     if key == "management":
@@ -632,9 +646,7 @@ def _show_calls_popup(title: str, calls: pd.DataFrame, group: str, key: str) -> 
 
 
 def render_interactive_heatmap(va: dict, group: str, view_key: str, name_suffix: str, show_coverage: bool) -> None:
-    """The heatmap itself, drawn with live cells: click any call count to open the calls behind it."""
-    import html as _html
-
+    """The heatmap as ONE native table element (instant to draw). Click a number to open its calls."""
     gt_cache = st.session_state.setdefault("_group_table_cache", {})
     gt_key = (st.session_state.get("_upload_fingerprint", "no_upload"), view_key, name_suffix, group,
               int(va.get("current_unique_tickets", 0)), ENGINE_VERSION)
@@ -645,73 +657,86 @@ def render_interactive_heatmap(va: dict, group: str, view_key: str, name_suffix:
     table = gt_cache[gt_key]
     rows, total, day = table["rows"], table["total"], table["closure_day"]
     name = "Executive" if group == "executive" else "Franchise"
-    # (key, header, high_is_good, formatter, age threshold for the pop-up; "n/a" = not clickable)
     spec = [(k, f">{t} Days", False, _num, t) for k, t in AGE_THRESHOLDS]
     spec.append(("pending", "Total Pending", False, _num, None))
     spec.append(("closures", f"Closures {day:%d/%m}", True, _num, "n/a"))
     spec.append(("css_pct", "CSS %", True, _pct, "n/a"))
     if show_coverage:
         spec.append(("coverage", "Coverage", True, _pct, "n/a"))
-    fills = {k: _colour_column([r.get(k) for r in rows], good) for k, _, good, _, _ in spec}
+    heads = [name] + [h for _, h, _, _, _ in spec]
 
-    box = "border:1px solid #C4C9D0;color:#1F2328;text-align:center;padding:9px 4px;border-radius:4px;"
+    # Build the display table and its colours once per table (cached with the group table).
+    view_cache = st.session_state.setdefault("_table_view_cache", {})
+    vkey = (gt_key, bool(show_coverage))
+    if vkey not in view_cache:
+        fills = {k: _colour_column([r.get(k) for r in rows], good) for k, _, good, _, _ in spec}
+        all_rows = list(rows) + [total]
+        data = [[r["label"]] + [fmt(r.get(k)) for k, _, _, fmt, _ in spec] for r in all_rows]
+        df = pd.DataFrame(data, columns=heads)
+        styles = []
+        for i, r in enumerate(all_rows):
+            is_total = i == len(rows)
+            st_row = [f"background-color:{HEADER_FILL};color:#FFFFFF;font-weight:700;text-align:left" if is_total
+                      else "text-align:left;color:#1F2328;background-color:#FFFFFF"]
+            for k, _, _, _, _ in spec:
+                f = HEADER_FILL if is_total else (fills[k][i] if i < len(fills[k]) else None)
+                col = "#FFFFFF" if is_total else "#1F2328"
+                st_row.append(f"background-color:{f or '#FFFFFF'};color:{col};text-align:center;"
+                              f"font-weight:{700 if is_total else 400}")
+            styles.append(st_row)
+        styler = df.style.apply(lambda _d: pd.DataFrame(styles, index=df.index, columns=df.columns), axis=None)
+        view_cache[vkey] = (df, styler)
+        while len(view_cache) > 12:
+            view_cache.pop(next(iter(view_cache)))
+    df, styler = view_cache[vkey]
 
-    def cell_html(text: str, fill, bold: bool = False, left: bool = False) -> str:
-        align = "text-align:left;padding-left:10px;" if left else ""
-        return (f'<div style="background:{fill or "#FFFFFF"};{box}{align}font-weight:{700 if bold else 400};">'
-                f'{_html.escape(text)}</div>')
-
-    widths = [2.6] + [1] * len(spec)
-    # Keep the column headings pinned just under Streamlit's top bar while you scroll the table.
-    cell_styles: dict[tuple[str, int], list[str]] = {}
-    css: list[str] = [
-        'div[data-testid="stLayoutWrapper"]:has(.hm-head), div[data-testid="stHorizontalBlock"]:has(.hm-head)'
-        '{position:sticky;top:3.75rem;z-index:99;background:#151F29;padding:6px 0 4px 0;'
-        'box-shadow:0 6px 8px -6px rgba(0,0,0,.6);}'
-    ]
     st.caption("Click any call count to open the calls behind it. Each call is counted once, in the age band "
                "it falls in (>2 = 2-3 days, >3 = 3-4 days, >4 = 4-7 days, >7 = over 7 days).")
-    for n_, (col, head) in enumerate(zip(st.columns(widths), [name] + [h for _, h, _, _, _ in spec])):
-        marker = '<span class="hm-head"></span>' if n_ == 0 else ""
-        col.markdown(marker + cell_html(head, HEADER_FILL, bold=True), unsafe_allow_html=True)
+    height = min(38 + 35 * len(df), 700)
+    sel_key = f"hm_sel_{view_key}_{name_suffix}_{group}_{int(show_coverage)}"
+    picked = None            # (row position, column header)
+    try:
+        event = st.dataframe(styler, hide_index=True, use_container_width=True, height=height, key=sel_key,
+                             on_select="rerun", selection_mode="single-cell")
+        cells = list(getattr(getattr(event, "selection", None), "cells", None) or [])
+        if cells:
+            r_pos, c_ref = cells[0][0], cells[0][1]
+            c_name = c_ref if isinstance(c_ref, str) else (heads[int(c_ref)] if int(c_ref) < len(heads) else None)
+            picked = (int(r_pos), c_name)
+    except (TypeError, st.errors.StreamlitAPIException):
+        # Older Streamlit without cell selection: plain table plus a compact picker.
+        st.dataframe(styler, hide_index=True, use_container_width=True, height=height)
+        c1, c2 = st.columns([2, 1])
+        who = c1.selectbox(name, [r["label"] for r in rows] + ["Grand Total"], key=sel_key + "_who")
+        what = c2.selectbox("Column", heads[1:5] + ["Total Pending"], key=sel_key + "_what")
+        if st.button("Show calls", key=sel_key + "_go"):
+            picked = ((len(rows) if who == "Grand Total" else [r["label"] for r in rows].index(who)), what)
 
-    body = list(enumerate(rows)) + [(len(rows), total)]
-    for i, r in body:
-        is_total = i == len(rows)
-        cols = st.columns(widths)
-        cols[0].markdown(cell_html(r["label"], HEADER_FILL if is_total else None, bold=is_total, left=True),
-                         unsafe_allow_html=True)
-        for j, (k, _, _, fmt, threshold) in enumerate(spec):
-            fill = HEADER_FILL if is_total else fills[k][i] if i < len(fills[k]) else None
-            value = r.get(k)
-            if threshold == "n/a" or not value:
-                cols[j + 1].markdown(cell_html(fmt(value), fill, bold=is_total), unsafe_allow_html=True)
-                continue
-            key = f"hm_{view_key}_{name_suffix}_{group}_{i}_{k}".replace(" ", "_")
-            cell_styles.setdefault((fill or "#FFFFFF", 700 if is_total else 400), []).append(f".st-key-{key}")
-            if cols[j + 1].button(f"{int(value):,}", key=key, use_container_width=True):
+    last_key = sel_key + "_last"
+    if picked is None:
+        st.session_state.pop(last_key, None)
+    elif st.session_state.get(last_key) != picked or not st.session_state.get(last_key + "_shown", True):
+        st.session_state[last_key] = picked
+        r_pos, c_name = picked
+        col_idx = heads.index(c_name) if c_name in heads else 0
+        if col_idx >= 1 and r_pos <= len(rows):
+            k, _, _, _, threshold = spec[col_idx - 1]
+            if threshold != "n/a":
+                is_total = r_pos == len(rows)
+                label = None if is_total else rows[r_pos]["label"]
                 dd_cache = st.session_state.setdefault("_drill_cache", {})
-                dd_key = (gt_key, None if is_total else r["label"], threshold)
+                dd_key = (gt_key, label, threshold)
                 if dd_key not in dd_cache:
-                    dd_cache[dd_key] = drilldown_calls(va, group, None if is_total else r["label"], threshold)
+                    dd_cache[dd_key] = drilldown_calls(va, group, label, threshold)
                     while len(dd_cache) > 60:
                         dd_cache.pop(next(iter(dd_cache)))
-                calls = dd_cache[dd_key]
                 nxt = {t: n for (_, t), (_, n) in zip(AGE_THRESHOLDS, AGE_THRESHOLDS[1:])}
-                what = ("Total Pending" if threshold is None else
-                        f"older than {threshold} days" + (f" up to {nxt[threshold]}" if threshold in nxt else ""))
-                _show_calls_popup(f"{r['label']} · {what}", calls, group, key)
-    for (fill_c, weight), sels in cell_styles.items():
-        btn = ",".join(f"{x} button" for x in sels)
-        txt = ",".join(f"{x} button p" for x in sels)
-        hov = ",".join(f"{x} button:hover" for x in sels)
-        css.append(f"{btn}{{background:{fill_c} !important;border:1px solid #C4C9D0 !important;"
-                   f"min-height:40px;border-radius:4px !important;}}"
-                   f"{txt}{{color:#1F2328 !important;-webkit-text-fill-color:#1F2328 !important;"
-                   f"font-weight:{weight} !important;}}"
-                   f"{hov}{{filter:brightness(.92);border-color:#D6424E !important;}}")
-    st.markdown("<style>" + "".join(css) + "</style>", unsafe_allow_html=True)
-    st.caption("Colour scale per column: green = better, red = worse. Total Pending = sum of the age columns (no call is counted twice).")
+                what_txt = ("Total Pending" if threshold is None else
+                            f"older than {threshold} days" + (f" up to {nxt[threshold]}" if threshold in nxt else ""))
+                shown = "Grand Total" if is_total else rows[r_pos]["label"]
+                _show_calls_popup(f"{shown} · {what_txt}", dd_cache[dd_key], group, sel_key)
+    st.caption("Colour scale per column: green = better, red = worse. Total Pending = sum of the age columns "
+               "(no call is counted twice).")
 
 
 # A click on a number only re-runs this table (not the whole page), which keeps it fast.
@@ -803,21 +828,24 @@ status_message = "Upload at least one Pending Calls report above to populate the
 report_selection_orders: dict[str, int] = {}
 selected_analysis_date = None
 period_ambiguities: list[tuple[str, list[dict], int]] = []
-file_items: tuple[tuple[str, bytes], ...] = tuple()
 upload_fingerprint = "no_upload"
 
 if uploaded:
-    file_items = tuple((file.name, file.getvalue()) for file in uploaded)
-    digest = hashlib.sha256()
-    for filename, raw in file_items:
-        digest.update(filename.encode("utf-8", errors="replace"))
-        digest.update(len(raw).to_bytes(8, "big"))
-        digest.update(hashlib.sha256(raw).digest())
-    upload_fingerprint = digest.hexdigest()
+    # Cheap fingerprint from name + size + Streamlit's own file id; the bytes are hashed only once per upload.
+    quick_key = tuple((f.name, f.size, getattr(f, "file_id", "")) for f in uploaded)
+    fp_memo = st.session_state.setdefault("_fp_memo", {})
+    if quick_key not in fp_memo:
+        digest = hashlib.sha256()
+        for f in uploaded:
+            digest.update(f.name.encode("utf-8", errors="replace"))
+            digest.update(hashlib.sha256(f.getvalue()).digest())
+        fp_memo.clear()
+        fp_memo[quick_key] = digest.hexdigest()
+    upload_fingerprint = fp_memo[quick_key]
     st.session_state["_upload_fingerprint"] = upload_fingerprint
 
     with st.spinner("Reading files…"):
-        reports, errors = cached_parse_reports(file_items)
+        reports, errors = cached_parse_reports(upload_fingerprint, uploaded)
 
     pending_auto, pending_candidates, pending_ambiguous = latest_candidates_for_type(reports, "pending_calls")
     if pending_auto is not None:
@@ -839,7 +867,7 @@ if uploaded:
 
         with st.spinner("Generating reports…"):
             reports, errors, base_analysis, status_message = cached_analyze_selected(
-                file_items, tuple(sorted(report_selection_orders.items())), selected_analysis_date.isoformat()
+                upload_fingerprint, uploaded, tuple(sorted(report_selection_orders.items())), selected_analysis_date.isoformat()
             )
 
     elif reports:
@@ -936,6 +964,10 @@ else:
                 st.error(f"Could not generate the selected executive view ({type(exc).__name__}). Try a different selection or check the app logs for details.")
 
 
+
+_tm = st.session_state.get("_timings")
+if _tm:
+    st.caption("⏱ last timings (s): " + " · ".join(f"{k} {v}" for k, v in _tm.items()))
 
 # Persistent prototype disclaimer at the bottom of every view.
 st.markdown(
