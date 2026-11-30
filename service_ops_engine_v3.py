@@ -2926,6 +2926,10 @@ def build_group_table(analysis: Dict[str, Any], group: str = "executive") -> Dic
         cl = r["closures"]
         r["coverage"] = (100.0 * n / cl) if (cl and n is not None) else (0.0 if cl == 0 and n is not None else None)
 
+    # Total Pending = the sum of every age column (>2 + >3 + >4 + >7).
+    for r in rows.values():
+        r["pending"] = r["a"] + r["b"] + r["c"] + r["d"]
+
     # Worst first: most pending calls on top, then more calls older than 4 / 3 days, then name.
     data = sorted(rows.values(), key=lambda r: (-r["pending"], -r["d"], -r["c"], -r["b"], -r["a"], r["label"].lower()))
     for r in data:
@@ -3160,7 +3164,7 @@ def make_group_heatmap_png(analysis: Dict[str, Any], group: str = "executive", s
     subtitle = f"{scope}  |  Pending as of {snap:%d %b %Y, %I:%M %p}"
     footer = ("Colour scale per column: green = better, red = worse. "
               f">{AGED_A} / >{AGED_B} / >{AGED_C} / >{AGED_D} Days = more than that many days old. "
-              "Total Pending counts only calls older than 2 days (calls aged 0, 1 and 2 days are not included). "
+              "Total Pending = sum of the >2, >3, >4 and >7 day columns. "
               "CSS % = (Happy − Not Happy) ÷ feedback received."
               + (" Coverage = feedback received ÷ closures." if show_coverage else "")
               + (("  Not available: " + "; ".join(missing) + ".") if missing else ""))
@@ -3258,7 +3262,7 @@ def make_branch_summary_png(analysis: Dict[str, Any], show_coverage: bool = Fals
     ages = {r["Age Bucket"]: int(r["Unique Tickets"]) for _, r in analysis["age_summary"].iterrows()}
     head_h = ["Total Pending", "2 Days", "3 Days", "4–6 Days", "7+ Days", ">2 Days",
               f"Closures {day:%d/%m}", "CSS %"] + (["Coverage"] if show_coverage else [])
-    head_v = [_num(int((days > 2).sum())), _num(ages.get("2 days", 0)),
+    head_v = [_num(tot["pending"]), _num(ages.get("2 days", 0)),
               _num(ages.get("3 days", 0)), _num(ages.get("4–6 days", 0)), _num(ages.get("7+ days", 0)),
               _num(int((days > 2).sum())), _num(tot["closures"]), _pct(tot["css_pct"])] + ([_pct(tot["coverage"])] if show_coverage else [])
     red_soft, amber_soft = "#F8B4B5", "#FFE699"
@@ -3347,7 +3351,7 @@ def make_branch_summary_png(analysis: Dict[str, Any], show_coverage: bool = Fals
     # 5) footer notes
     dq = analysis.get("data_quality_metrics", {})
     notes = [
-        "Total Pending counts only calls older than 2 days (calls aged 0, 1 and 2 days are not included). "
+        "Total Pending = sum of the >2, >3, >4 and >7 day columns. "
         f"Pending leaves out Courtesy Visit / Dealer Defective calls ({int(dq.get('excluded_call_type_tickets', 0)):,}), "
         f"soft-closure / cancellation-request verification ({int(dq.get('cancellation_request_tickets_excluded', 0)):,}) and soft-closed tickets ({int(dq.get('soft_closed_tickets_excluded', 0)):,}). "
         "Closures leave out Courtesy Visit and Mandatory Calls. "
