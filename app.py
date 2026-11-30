@@ -15,7 +15,7 @@ from service_ops_engine_v3 import (
     analyze_reports, parse_report, make_management_png, make_priority_png, scope_analysis,
     make_branch_summary_png, make_group_heatmap_png, make_top_pending_heatmap_png,
     make_sa_productivity_png, build_group_table, drilldown_calls, AGE_THRESHOLDS, EXEC_ALIASES,
-    FRANCHISE_ALIASES, find_col, clean_text, _colour_column, _pct, _num, HEADER_FILL,
+    FRANCHISE_ALIASES, find_col, clean_text, _colour_column, _scale_color, _pct, _num, HEADER_FILL,
 )
 
 import service_ops_engine_v3 as _engine_module
@@ -757,17 +757,23 @@ if _FRAGMENT is not None:
     render_interactive_heatmap = _FRAGMENT(render_interactive_heatmap)
 
 
-def render_top20_table(va: dict) -> None:
-    """Top 20 oldest pending calls as a native table (same plain layout as the Problem Finder tables)."""
+def render_top20_table(va: dict, kind: str = "priority") -> None:
+    """Oldest pending calls as a native, heat-coloured table. kind="priority": the Top 20 layout (with share
+    columns); kind="top": the Top Pending Calls heatmap columns."""
     mode = va.get("scope_mode", "branch")
-    top = va.get("top20")
+    top = va.get("top20") if kind == "priority" else va["priorities"].head(20).copy()
+    if kind == "top" and "Order" not in top.columns:
+        top = top.assign(Order=range(1, len(top) + 1))
     if top is None or top.empty:
         st.info("No pending calls to show.")
         return
     cols = [("Order", "No."), ("Ticket No", "Ticket No"), ("Days Old", "Days Old"), ("Customer Name", "Customer Name"),
             ("Franchise Name", "Franchise Name"), ("Service Executive Name", "Service Executive Name"),
             ("Technician Name", "Technician Name"), ("Call Type", "Call Type"), ("Status", "Status")]
-    if mode == "branch":
+    if kind == "top":
+        if "Pending Reason" in top.columns and not top["Pending Reason"].map(clean_text).eq("").all():
+            cols.append(("Pending Reason", "Pending Reason"))
+    elif mode == "branch":
         cols.append(("Executive % of Top 20", "Exec. % of Top 20"))
     elif mode == "executive":
         cols.append(("Franchise % of Top 20", "Franchise % of Top 20"))
@@ -793,7 +799,10 @@ def render_top20_table(va: dict) -> None:
     for src, label in [c for c in cols if c[0] in data.columns]:
         if src == "Days Old" or src.endswith("% of Top 20"):
             nums = pd.to_numeric(data[src], errors="coerce")
-            heat[label] = _colour_column([None if pd.isna(v) else float(v) for v in nums], False)
+            if src == "Days Old":
+                heat[label] = [_scale_color(0.0 if pd.isna(v) else float(v), 0.0, 3.0, 7.0, False) for v in nums]
+            else:
+                heat[label] = _colour_column([None if pd.isna(v) else float(v) for v in nums], False)
     styles = []
     for i in range(len(table)):
         row = []
@@ -849,9 +858,9 @@ def render_outputs(view_analysis: dict, view_key: str, name_suffix: str = "") ->
                 key=f"download_{pick}_{view_key}_{name_suffix}")
         return
 
-    if pick == "top":
+    if pick in {"top", "priority"}:
         # Live table first; the PNG is only drawn if you ask for it.
-        render_top20_table(view_analysis)
+        render_top20_table(view_analysis, "top" if pick == "top" else "priority")
         png_key = (upload_fingerprint, view_key, name_suffix, str(view_analysis.get("analysis_date", "")),
                    int(view_analysis.get("current_unique_tickets", 0)), pick, False, ENGINE_VERSION)
         png_cache = st.session_state.setdefault("_report_png_cache", {})

@@ -2337,16 +2337,16 @@ def make_management_png(analysis: Dict[str, Any]) -> bytes:
     import numpy as np
     import textwrap
 
-    navy = "#18344D"
-    teal = "#0B7E83"
-    amber = "#C78318"
-    red = "#B9363E"
-    green = "#237A55"
-    blue = "#3A78A5"
-    ink = "#263746"
-    muted = "#526170"
-    grid = "#E3E8ED"
-    page = "#F3F6F8"
+    navy = "#EAF0F5"
+    teal = "#3FC1C6"
+    amber = "#E8AE45"
+    red = "#F0737B"
+    green = "#4CC38F"
+    blue = "#5AA3D6"
+    ink = "#D3DDE6"
+    muted = "#9DAFBF"
+    grid = "#2B3A48"
+    page = "#0F1720"
     mode = analysis.get("scope_mode", "branch")
     selection = clean_text(analysis.get("scope_selection", ""))
 
@@ -2386,12 +2386,12 @@ def make_management_png(analysis: Dict[str, Any]) -> bytes:
     card_xs = [0.04, 0.275, 0.51, 0.745]
     for x, (label, value, value_color) in zip(card_xs, kpis):
         fig.patches.append(plt.Rectangle((x, 0.825), 0.215, 0.073, transform=fig.transFigure,
-                                         facecolor="#FFFFFF", edgecolor="#D8E0E7", linewidth=0.9, zorder=-10))
+                                         facecolor="#17222D", edgecolor="#30414F", linewidth=0.9, zorder=-10))
         fig.text(x + 0.012, 0.872, label, fontsize=8.0, color=muted, weight="bold", va="center")
         fig.text(x + 0.012, 0.842, value, fontsize=17, color=value_color, weight="bold", va="center")
 
     def style_axis(ax, title, title_size=10.3):
-        ax.set_facecolor("#FFFFFF")
+        ax.set_facecolor("#17222D")
         ax.set_title(title, loc="left", color=navy, fontsize=title_size, fontweight="bold", pad=7)
         ax.tick_params(axis="both", labelsize=7.7, colors=ink, length=0, pad=3)
         ax.grid(axis="x", color=grid, linewidth=0.65)
@@ -2401,7 +2401,7 @@ def make_management_png(analysis: Dict[str, Any]) -> bytes:
 
     def empty_axis(ax, title, note="No matching data available for this view."):
         ax.clear()
-        ax.set_facecolor("#FFFFFF")
+        ax.set_facecolor("#17222D")
         ax.axis("off")
         ax.set_title(title, loc="left", color=navy, fontsize=10.3, fontweight="bold", pad=7)
         ax.text(0.02, 0.50, note, color=muted, fontsize=8.8, transform=ax.transAxes, va="center")
@@ -2463,7 +2463,7 @@ def make_management_png(analysis: Dict[str, Any]) -> bytes:
               (0.04, 0.275, 0.445, 0.220), (0.515, 0.275, 0.445, 0.220)]
     for x, y, w, h in panels:
         fig.patches.append(plt.Rectangle((x, y), w, h, transform=fig.transFigure,
-                                         facecolor="#FFFFFF", edgecolor="#D9E1E7", linewidth=0.9, zorder=-10))
+                                         facecolor="#17222D", edgecolor="#30414F", linewidth=0.9, zorder=-10))
 
     # Panel 1 — ageing.
     ax_age = fig.add_axes([0.105, 0.545, 0.345, 0.19])
@@ -2473,7 +2473,7 @@ def make_management_png(analysis: Dict[str, Any]) -> bytes:
         labels = age["Age Bucket"].astype(str).tolist()
         vals = age["Unique Tickets"].to_numpy(dtype=float)
         yy = np.arange(len(age))
-        palette = ["#A8BAC8", "#8AA9BC", "#648EA8", "#2E8588", "#D39A35", "#B94842"]
+        palette = ["#6F8798", "#5F8BA6", "#4C9BBF", "#3FC1C6", "#E8AE45", "#F0737B"]
         ax_age.barh(yy, vals, color=palette[:len(vals)], height=0.61)
         ax_age.set_yticks(yy)
         ax_age.set_yticklabels(labels, fontsize=7.6, color=ink)
@@ -2529,7 +2529,7 @@ def make_management_png(analysis: Dict[str, Any]) -> bytes:
             label = f"{share:.1f}%  ·  {count} ticket(s)"
             if share >= axis_limit * 0.78:
                 ax_reason.text(share - max_share * 0.025, yv, label, va="center", ha="right",
-                               fontsize=6.8, color="#FFFFFF", weight="bold")
+                               fontsize=6.8, color="#0B1219", weight="bold")
             else:
                 ax_reason.text(share + max_share * 0.025, yv, label, va="center", ha="left",
                                fontsize=7.0, color=ink, weight="bold")
@@ -2630,7 +2630,7 @@ def make_management_png(analysis: Dict[str, Any]) -> bytes:
 
     # Compact three-column footer: movement, the requested OK/Not Happy counts, and data notes.
     fig.patches.append(plt.Rectangle((0.04, 0.065), 0.92, 0.165, transform=fig.transFigure,
-                                     facecolor="#FFFFFF", edgecolor="#D8E0E7", linewidth=0.9, zorder=0))
+                                     facecolor="#17222D", edgecolor="#30414F", linewidth=0.9, zorder=0))
     mc = analysis.get("movement_counts", {})
     fig.text(0.055, 0.202, "SNAPSHOT MOVEMENT", fontsize=7.8, color=teal, weight="bold", va="center")
     if analysis.get("previous_pending_report"):
@@ -2641,7 +2641,7 @@ def make_management_png(analysis: Dict[str, Any]) -> bytes:
     fig.text(0.055, 0.176, textwrap.fill(movement, width=46), fontsize=7.3, color=ink, va="top")
     fig.text(0.055, 0.118, "Missing from a later snapshot does not prove closure.", fontsize=6.8, color=red, va="top")
 
-    fig.lines.append(plt.Line2D([0.345, 0.345], [0.085, 0.215], transform=fig.transFigure, color="#E0E6EB", linewidth=0.8))
+    fig.lines.append(plt.Line2D([0.345, 0.345], [0.085, 0.215], transform=fig.transFigure, color="#30414F", linewidth=0.8))
     fig.text(0.365, 0.202, "CUSTOMER FEEDBACK COUNTS", fontsize=7.8, color=teal, weight="bold", va="center")
     fb_metrics = analysis.get("csat_metrics", {})
     ok_count = fb_metrics.get("ok")
@@ -2661,7 +2661,7 @@ def make_management_png(analysis: Dict[str, Any]) -> bytes:
     fig.text(0.365, 0.142, nh_text, fontsize=6.4, color=red, va="top", linespacing=1.25)
     fig.text(0.365, 0.075, "From the selected feedback report; CSS shown above.", fontsize=6.0, color=muted, va="top")
 
-    fig.lines.append(plt.Line2D([0.625, 0.625], [0.085, 0.215], transform=fig.transFigure, color="#E0E6EB", linewidth=0.8))
+    fig.lines.append(plt.Line2D([0.625, 0.625], [0.085, 0.215], transform=fig.transFigure, color="#30414F", linewidth=0.8))
     fig.text(0.645, 0.202, "DATA NOTES", fontsize=7.8, color=teal, weight="bold", va="center")
     dq = analysis.get("data_quality_metrics", {})
     exclude_line = (f"Excluded: {int(dq.get('excluded_call_type_tickets', 0)):,} {excluded_call_type_label()}; "
