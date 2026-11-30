@@ -3,7 +3,10 @@ No network calls are made by this module. Workbooks are processed in memory with
 """
 from __future__ import annotations
 
+from functools import lru_cache
+
 import io
+import os
 import re
 import textwrap
 from collections import Counter
@@ -18,7 +21,19 @@ PART_COLUMNS = {
 }
 
 
+@lru_cache(maxsize=262144)
+def _clean_str(value: str) -> str:
+    s = value.strip()
+    if s.lower() in {"nan", "nat", "none", "null"}:
+        return ""
+    if re.fullmatch(r"\d+\.0", s):
+        s = s[:-2]
+    return s
+
+
 def clean_text(value: Any) -> str:
+    if type(value) is str:                      # fast, cached path: most cells are plain strings
+        return _clean_str(value)
     if value is None:
         return ""
     try:
@@ -30,15 +45,17 @@ def clean_text(value: Any) -> str:
         return str(value)
     if isinstance(value, float) and value.is_integer():
         return str(int(value))
-    s = str(value).strip()
-    if s.lower() in {"nan", "nat", "none", "null"}:
-        return ""
-    if re.fullmatch(r"\d+\.0", s):
-        s = s[:-2]
-    return s
+    return _clean_str(str(value))
+
+
+@lru_cache(maxsize=262144)
+def _norm_str(value: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "", _clean_str(value).lower())
 
 
 def norm(value: Any) -> str:
+    if type(value) is str:
+        return _norm_str(value)
     return re.sub(r"[^a-z0-9]+", "", clean_text(value).lower())
 
 
@@ -493,7 +510,7 @@ def summarize_pending_rows(df: pd.DataFrame) -> pd.DataFrame:
 
     if book_col:
         # Parse each source row once, not once for every ticket group.
-        parsed_dates = pd.to_datetime(working[book_col], errors="coerce", format="mixed")
+        parsed_dates = _to_dt(working[book_col])
         try:
             parsed_dates = parsed_dates.where(parsed_dates.dt.year > 1900)
         except Exception:
@@ -583,12 +600,12 @@ def enrich_pending(pending_df: pd.DataFrame, snapshot_dt: pd.Timestamp) -> pd.Da
         col = find_col(df, choices)
         df[standard] = df[col].map(clean_text) if col else ""
     ages = pd.to_numeric(df["Days Old"], errors="coerce")
-    call_dates = pd.to_datetime(df["Call Book Date"], errors="coerce", format="mixed")
+    call_dates = _to_dt(df["Call Book Date"])
     calc_ages = (snapshot_dt.normalize() - call_dates.dt.normalize()).dt.days
     calc_ages = calc_ages.where(call_dates.dt.year > 1900)
     ages = ages.fillna(calc_ages).fillna(0).clip(lower=0)
     df["Days Old"] = ages.astype(int)
-    sched = pd.to_datetime(df["Scheduled Date"], errors="coerce", format="mixed")
+    sched = _to_dt(df["Scheduled Date"])
     sched = sched.where(sched.dt.year > 1900)
     sched_overdue = (sched < snapshot_dt).fillna(False)
 
@@ -631,9 +648,58 @@ def _pending_status_map(df: pd.DataFrame) -> Dict[str, str]:
     return out
 
 
+_DT_FORMATS = ["%m/%d/%Y %I:%M:%S %p", "%m/%d/%Y %H:%M:%S", "%m/%d/%Y %I:%M %p", "%m/%d/%Y %H:%M",
+               "%m/%d/%Y", "%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S", "%Y-%m-%d"]
+
+
+def _fast_datetimes(series: pd.Series) -> pd.Series:
+    """Same result as pd.to_datetime(format='mixed') but parses each DISTINCT value once, using a fixed
+    month-first format when the whole column follows one (text dates otherwise cost ~35 us per cell)."""
+    if pd.api.types.is_datetime64_any_dtype(series):
+        return pd.to_datetime(series, errors="coerce")
+    uniq = pd.Series(pd.unique(series.dropna()))
+    if uniq.empty:
+        return pd.Series(pd.NaT, index=series.index, dtype="datetime64[ns]")
+    parsed = None
+    if bool(uniq.map(type).eq(str).all()):
+        best, best_ok = None, -1
+        for fmt in _DT_FORMATS:
+            try:
+                p = pd.to_datetime(uniq, format=fmt, errors="coerce")
+            except Exception:
+                continue
+            ok = int(p.notna().sum())
+            if ok > best_ok:
+                best, best_ok = p, ok
+            if ok == len(uniq):
+                break
+        if best is not None and best_ok > 0:
+            parsed = best
+            missing = parsed.isna()
+            if missing.any():                                  # odd leftovers: the original per-value parser
+                parsed = parsed.copy()
+                parsed[missing] = pd.to_datetime(uniq[missing], errors="coerce", format="mixed")
+    if parsed is None:
+        parsed = pd.to_datetime(uniq, errors="coerce", format="mixed")
+    mapper = pd.Series(parsed.values, index=pd.Index(uniq))
+    out = series.map(mapper)
+    return pd.to_datetime(out, errors="coerce")
+
+
+def _to_dt(series: pd.Series) -> pd.Series:
+    """Drop-in for pd.to_datetime(series, errors='coerce', format='mixed'), much faster on text dates."""
+    try:
+        return _fast_datetimes(series)
+    except Exception:
+        return pd.to_datetime(series, errors="coerce", format="mixed")
+
+
 def _valid_datetime_series(series: pd.Series) -> pd.Series:
     """Parse mixed Excel timestamps while treating 1900 placeholder dates as missing."""
-    parsed = pd.to_datetime(series, errors="coerce", format="mixed")
+    try:
+        parsed = _fast_datetimes(series)
+    except Exception:
+        parsed = pd.to_datetime(series, errors="coerce", format="mixed")
     try:
         return parsed.where(parsed.notna() & (parsed.dt.year > 1900))
     except Exception:
@@ -693,7 +759,24 @@ def soft_closure_ticket_ids_as_of(reports: List[Dict[str, Any]], snapshot_dt: pd
     return closed_ids
 
 
+_APD_CACHE: Dict[Any, Any] = {}
+
+
 def active_pending_data(report: Dict[str, Any], reports: Optional[List[Dict[str, Any]]] = None) -> Tuple[pd.DataFrame, pd.DataFrame, Dict[str, Any]]:
+    """Memoised wrapper: the same report is consolidated up to 4x per analysis, so do the work once."""
+    key = (id(report), id(report.get("df")), id(reports), len(reports) if reports else 0)
+    hit = _APD_CACHE.get(key)
+    if hit is None:
+        hit = _active_pending_data_impl(report, reports)
+        if len(_APD_CACHE) > 12:
+            _APD_CACHE.pop(next(iter(_APD_CACHE)))
+        _APD_CACHE[key] = (hit, report, reports)      # keep refs so ids stay unique while cached
+        hit = _APD_CACHE[key]
+    (g, rws, stats), _r, _rs = hit
+    return g.copy(), rws.copy(), dict(stats)
+
+
+def _active_pending_data_impl(report: Dict[str, Any], reports: Optional[List[Dict[str, Any]]] = None) -> Tuple[pd.DataFrame, pd.DataFrame, Dict[str, Any]]:
     """Return one row per active pending ticket plus its source rows and exclusion stats.
 
     Exclusions: Courtesy and Dealer Defective call types (plus Rework Order only when
@@ -796,6 +879,22 @@ def active_pending_data(report: Dict[str, Any], reports: Optional[List[Dict[str,
     return active_grouped, active_source_rows, stats
 
 
+def _ticket_state_map(grouped: pd.DataFrame, ticket_col: str) -> Dict[str, Dict[str, Any]]:
+    """{ticket: status/age/executive/franchise} built column-wise (no per-row pandas calls)."""
+    n = len(grouped)
+    def texts(cands):
+        col = find_col(grouped, cands)
+        return grouped[col].map(clean_text).tolist() if col else [""] * n
+    age_col = find_col(grouped, ["Days Old"])
+    ages = pd.to_numeric(grouped[age_col], errors="coerce").fillna(0).tolist() if age_col else [0] * n
+    out: Dict[str, Dict[str, Any]] = {}
+    for key, status, age, ex, fr in zip(texts([ticket_col]), texts(["Status"]), ages,
+                                        texts(["Service Executive Name"]), texts(["Franchise Name", "Franchise"])):
+        if key:
+            out[key] = {"status": status, "age": age, "executive": ex, "franchise": fr}
+    return out
+
+
 def snapshot_comparison(previous: Optional[Dict[str, Any]], current: Dict[str, Any],
                         reports: Optional[List[Dict[str, Any]]] = None) -> Tuple[pd.DataFrame, Dict[str, int]]:
     """Compare only tickets active at each snapshot, using closure timestamps when available."""
@@ -804,40 +903,13 @@ def snapshot_comparison(previous: Optional[Dict[str, Any]], current: Dict[str, A
     cur_ticket = get_ticket_col(cur_grouped)
     if not cur_ticket:
         return pd.DataFrame(), {"new": 0, "continuing": 0, "missing": 0, "status_changed": 0, "age_increased": 0}
-    cur_map = {}
-    age_col_cur = find_col(cur_grouped, ["Days Old"])
-    exec_col_cur = find_col(cur_grouped, ["Service Executive Name"])
-    franchise_col_cur = find_col(cur_grouped, ["Franchise Name", "Franchise"])
-    status_col_cur = find_col(cur_grouped, ["Status"])
-    for _, r in cur_grouped.iterrows():
-        key = clean_text(r.get(cur_ticket, ""))
-        if not key:
-            continue
-        cur_map[key] = {
-            "status": clean_text(r.get(status_col_cur, "")) if status_col_cur else "",
-            "age": pd.to_numeric(pd.Series([r.get(age_col_cur, 0)]), errors="coerce").fillna(0).iloc[0] if age_col_cur else 0,
-            "executive": clean_text(r.get(exec_col_cur, "")) if exec_col_cur else "",
-            "franchise": clean_text(r.get(franchise_col_cur, "")) if franchise_col_cur else "",
-        }
+    cur_map = _ticket_state_map(cur_grouped, cur_ticket)
 
     prev_map = {}
     if previous:
         prev_grouped, _, _ = active_pending_data(previous, reports)
         prev_tcol = get_ticket_col(prev_grouped)
-        age_col_prev = find_col(prev_grouped, ["Days Old"])
-        exec_col_prev = find_col(prev_grouped, ["Service Executive Name"])
-        franchise_col_prev = find_col(prev_grouped, ["Franchise Name", "Franchise"])
-        status_col_prev = find_col(prev_grouped, ["Status"])
-        for _, r in prev_grouped.iterrows():
-            key = clean_text(r.get(prev_tcol, ""))
-            if not key:
-                continue
-            prev_map[key] = {
-                "status": clean_text(r.get(status_col_prev, "")) if status_col_prev else "",
-                "age": pd.to_numeric(pd.Series([r.get(age_col_prev, 0)]), errors="coerce").fillna(0).iloc[0] if age_col_prev else 0,
-                "executive": clean_text(r.get(exec_col_prev, "")) if exec_col_prev else "",
-                "franchise": clean_text(r.get(franchise_col_prev, "")) if franchise_col_prev else "",
-            }
+        prev_map = _ticket_state_map(prev_grouped, prev_tcol) if prev_tcol else {}
 
     prev_ids, cur_ids = set(prev_map), set(cur_map)
     records = []
@@ -1144,7 +1216,7 @@ def analyze_reports(
         if meta_start and meta_end and meta_start <= analysis_date <= meta_end:
             registered_date_covered = True
     if reg_date_col:
-        reg_dates = pd.to_datetime(registered_for_day[reg_date_col], errors="coerce", format="mixed")
+        reg_dates = _to_dt(registered_for_day[reg_date_col])
         valid_dates = reg_dates.dropna()
         if not valid_dates.empty:
             min_date, max_date = valid_dates.min().date(), valid_dates.max().date()
@@ -1269,7 +1341,7 @@ def analyze_reports(
     closed_count = None
     closed_time_col = find_col(registered_for_day, ["CLOSED TIME", "Closed Time"]) if not registered_for_day.empty else None
     if registered_count is not None and closed_time_col:
-        closed_ts = pd.to_datetime(registered_for_day[closed_time_col], errors="coerce", format="mixed")
+        closed_ts = _to_dt(registered_for_day[closed_time_col])
         closed_ts = closed_ts.where(closed_ts.dt.year > 1900)
         closed_count = int((closed_ts.dt.date == analysis_date).sum())
 
@@ -1568,7 +1640,23 @@ def _completion_timestamp_series(df: pd.DataFrame) -> Tuple[pd.Series, pd.Series
     return event_ts, completed_mask
 
 
+_DCR_CACHE: Dict[Any, Any] = {}
+
+
 def _daily_completed_rows(df: pd.DataFrame, analysis_date: date) -> pd.DataFrame:
+    """Memoised: the same report/date is asked for several times per scope change, parse it once."""
+    if df is None or df.empty:
+        return pd.DataFrame()
+    key = (id(df), len(df), analysis_date)
+    hit = _DCR_CACHE.get(key)
+    if hit is None:
+        if len(_DCR_CACHE) > 8:
+            _DCR_CACHE.pop(next(iter(_DCR_CACHE)))
+        _DCR_CACHE[key] = hit = (_daily_completed_rows_impl(df, analysis_date), df)   # keep df alive: ids stay unique
+    return hit[0].copy()
+
+
+def _daily_completed_rows_impl(df: pd.DataFrame, analysis_date: date) -> pd.DataFrame:
     """Distinct-source rows eligible for daily completion counting on analysis_date."""
     if df is None or df.empty:
         return pd.DataFrame()
@@ -1639,7 +1727,7 @@ def _service_ambassador_productivity(
         if any(r.get("report_type") in {"soft_closure", "calls_registered"} for r in reports or []):
             return empty, f"No completed rows with a valid timestamp were found for {analysis_date:%d %b %Y}."
         return empty, "Upload Calls Registered (or Soft Closure) with Technician Name, Status and closure timestamps to calculate daily SA productivity."
-    df = report.get("df", pd.DataFrame()).copy()
+    df = report.get("df", pd.DataFrame())          # read-only (see above)
     franchise_col = find_col(df, ["Franchise Name", "FrName", "Franchise"])
     tech_col = find_col(df, ["Technician Name", "Service Ambassador", "Service Ambassador Name", "Technician"])
     if not franchise_col or not tech_col:
@@ -1694,7 +1782,7 @@ def _service_ambassador_target_hierarchy(
         if any(r.get("report_type") in {"soft_closure", "calls_registered"} for r in reports or []):
             return empty, f"No completed rows with a valid closure timestamp were found for {analysis_date:%d %b %Y}."
         return empty, "Upload Calls Registered (or Soft Closure) with Technician Name, Status and closure timestamps for the selected date."
-    source = report.get("df", pd.DataFrame()).copy()
+    source = report.get("df", pd.DataFrame())      # read-only: same object keeps the parsed-date cache valid
     if source.empty:
         return empty, "The selected completion report contains no rows."
 
@@ -1980,7 +2068,12 @@ def scope_analysis(analysis: Dict[str, Any], scope_mode: str = "branch", selecti
     # Missing identifiers are counted on the retained call-type source rows.
     missing_ticket_col = get_ticket_col(filtered_source_scoped)
     missing_ticket_count = int(filtered_source_scoped[missing_ticket_col].map(lambda x: not bool(clean_text(x))).sum()) if missing_ticket_col else len(filtered_source_scoped)
-    missing_schedule = int(priorities["Scheduled Date"].map(lambda x: not bool(clean_text(x)) or (parse_dt(x) is None)).sum()) if "Scheduled Date" in priorities else len(priorities)
+    if "Scheduled Date" in priorities:
+        _sd = priorities["Scheduled Date"]
+        _parsed = _valid_datetime_series(_sd)                   # one vectorised parse instead of one per row
+        missing_schedule = int((_sd.map(clean_text).eq("") | _parsed.isna()).sum())
+    else:
+        missing_schedule = len(priorities)
     scoped["data_quality_metrics"] = {
         "missing_executive": int(priorities.get("Missing Executive", pd.Series(False, index=priorities.index)).astype(bool).sum()),
         "missing_technician": int(priorities.get("Missing Technician", pd.Series(False, index=priorities.index)).astype(bool).sum()),
@@ -3059,7 +3152,143 @@ def _wrap_cell(probe_ax, renderer, text: str, max_px: float, **kw) -> List[str]:
     return lines or [""]
 
 
+_PIL_FONTS: Dict[Any, Any] = {}
+
+
+def _pil_font(size_pt: float, bold: bool):
+    """DejaVu Sans (the same face matplotlib uses) as a PIL font, cached per size."""
+    from PIL import ImageFont
+    import matplotlib
+    key = (round(size_pt, 2), bold, DRAW_DPI)
+    if key not in _PIL_FONTS:
+        name = "DejaVuSans-Bold.ttf" if bold else "DejaVuSans.ttf"
+        path = os.path.join(matplotlib.get_data_path(), "fonts", "ttf", name)
+        _PIL_FONTS[key] = ImageFont.truetype(path, size=max(6, int(round(size_pt * DRAW_DPI / 72.0))))
+    return _PIL_FONTS[key]
+
+
 def _draw_table(title: str, subtitle: str, headers: List[str], widths: List[float], aligns: List[str],
+                body: List[List[str]], fills: List[List[Optional[str]]], total_row: Optional[List[str]],
+                total_fills: Optional[List[Optional[str]]], footer: str, row_h: float = 0.40,
+                font: float = 10.5, fixed_width: Optional[float] = None, title_size: float = 15) -> bytes:
+    """Same report table as before, drawn directly with PIL (many times faster than matplotlib)."""
+    try:
+        from PIL import Image, ImageDraw
+        f_norm, f_bold = _pil_font(font, False), _pil_font(font, True)
+        f_title, f_sub, f_foot = _pil_font(title_size, True), _pil_font(9, False), _pil_font(8, False)
+    except Exception:
+        return _draw_table_mpl(title, subtitle, headers, widths, aligns, body, fills, total_row, total_fills,
+                               footer, row_h, font, fixed_width, title_size)
+
+    dpi = float(DRAW_DPI)
+    if fixed_width:
+        k = fixed_width / sum(widths)
+        widths = [w * k for w in widths]
+    W = sum(widths)
+    pad = 0.18
+    line_in = font * 1.28 / 72.0
+    width_memo: Dict[Any, float] = {}
+
+    def tw(text: str, bold: bool) -> float:
+        key = (text, bold)
+        if key not in width_memo:
+            width_memo[key] = (f_bold if bold else f_norm).getlength(text)
+        return width_memo[key]
+
+    def wrap(text: str, max_px: float, bold: bool) -> List[str]:
+        text = (text or "").strip()
+        if not text:
+            return [""]
+        if tw(text, bold) <= max_px:
+            return [text]
+        lines: List[str] = []
+        cur = ""
+        for word in text.split():
+            trial = (cur + " " + word).strip()
+            if tw(trial, bold) <= max_px:
+                cur = trial
+                continue
+            if cur:
+                lines.append(cur)
+                cur = ""
+            while word and tw(word, bold) > max_px:        # a single word wider than the cell
+                n = len(word)
+                while n > 1 and tw(word[:n], bold) > max_px:
+                    n -= 1
+                lines.append(word[:n])
+                word = word[n:]
+            cur = word
+        if cur:
+            lines.append(cur)
+        return lines or [""]
+
+    def wrap_row(vals: List[str], bold: bool):
+        cells = [wrap(str(v), (widths[c] - 0.16) * dpi, bold) for c, v in enumerate(vals)]
+        n = max(len(x) for x in cells)
+        return cells, max(row_h, n * line_in + 0.14)
+
+    head_cells, head_h = wrap_row(headers, True)
+    head_h = max(head_h, row_h * 1.15)
+    body_cells, body_hs = [], []
+    for vals in body:
+        cells, h = wrap_row(vals, False)
+        body_cells.append(cells)
+        body_hs.append(h)
+    total_cells, total_h = (wrap_row(total_row, True) if total_row else (None, 0.0))
+
+    foot_lines = textwrap.wrap(footer, max(40, int(W * 12.5))) if footer else []
+    title_h = 0.78 if subtitle else 0.50
+    foot_h = (0.22 + 0.19 * len(foot_lines)) if foot_lines else 0.02
+    H = title_h + head_h + sum(body_hs) + total_h + foot_h + pad
+    img = Image.new("RGB", (int(round((W + 2 * pad) * dpi)), int(round((H + pad) * dpi))), "white")
+    d = ImageDraw.Draw(img)
+
+    d.text((pad * dpi, (pad + 0.30) * dpi), title, font=f_title, fill=TEXT, anchor="lm")
+    if subtitle:
+        d.text((pad * dpi, (pad + 0.60) * dpi), subtitle, font=f_sub, fill="#5B6570", anchor="lm")
+
+    x0, y0 = pad * dpi, (pad + title_h) * dpi
+    xs = [x0]
+    for w in widths:
+        xs.append(xs[-1] + w * dpi)
+    pitch = font * dpi / 72.0 * 1.3
+
+    def cell(top, h, c, lines, fill, bold=False):
+        d.rectangle([xs[c], top, xs[c + 1], top + h], fill=fill or "#FFFFFF", outline=GRID, width=1)
+        fnt = f_bold if bold else f_norm
+        cy = top + h / 2
+        for i, ln in enumerate(lines):
+            y = cy + (i - (len(lines) - 1) / 2.0) * pitch
+            if aligns[c] == "left":
+                d.text((xs[c] + 0.08 * dpi, y), ln, font=fnt, fill=TEXT, anchor="lm")
+            else:
+                d.text(((xs[c] + xs[c + 1]) / 2, y), ln, font=fnt, fill=TEXT, anchor="mm")
+
+    y = y0
+    for c, lines in enumerate(head_cells):
+        cell(y, head_h * dpi, c, lines, HEADER_FILL, bold=True)
+    y += head_h * dpi
+    for r, cells in enumerate(body_cells):
+        for c, lines in enumerate(cells):
+            cell(y, body_hs[r] * dpi, c, lines, fills[r][c])
+        y += body_hs[r] * dpi
+    if total_cells:
+        for c, lines in enumerate(total_cells):
+            cell(y, total_h * dpi, c, lines, total_fills[c] if total_fills else HEADER_FILL, bold=True)
+        y += total_h * dpi
+    try:
+        d.rounded_rectangle([xs[0], y0, xs[-1], y], radius=int(0.14 * dpi), outline="#AEB5BF", width=2)
+    except Exception:
+        d.rectangle([xs[0], y0, xs[-1], y], outline="#AEB5BF", width=2)
+    for i, line in enumerate(foot_lines):
+        d.text((pad * dpi, y + (0.22 + 0.19 * i) * dpi), line, font=f_foot, fill="#5B6570", anchor="lm")
+
+    buf = io.BytesIO()
+    img.save(buf, format="PNG", compress_level=1)
+    return buf.getvalue()
+
+
+def _draw_table_mpl(title: str, subtitle: str, headers: List[str], widths: List[float], aligns: List[str],
                 body: List[List[str]], fills: List[List[Optional[str]]], total_row: Optional[List[str]],
                 total_fills: Optional[List[Optional[str]]], footer: str, row_h: float = 0.40,
                 font: float = 10.5, fixed_width: Optional[float] = None, title_size: float = 15) -> bytes:
@@ -3394,7 +3623,10 @@ def make_branch_summary_png(analysis: Dict[str, Any], show_coverage: bool = Fals
             nh_cols = [c_ for c_ in nh_cols if c_[0] != "Executive"]
         elif scope_mode == "franchise":
             nh_cols = [c_ for c_ in nh_cols if c_[0] != "Franchise"]
-        nh_rows = [[clean_text(r[k]) for k, _, _ in nh_cols] for _, r in nh.iterrows()]
+        NH_CAP = 40                                   # keeps the image (and its draw time) bounded
+        nh_rows = [[clean_text(v) for v in vals] for vals in nh[[k for k, _, _ in nh_cols]].head(NH_CAP).itertuples(index=False, name=None)]
+        if len(nh) > NH_CAP:
+            nh_rows.append([f"+ {len(nh) - NH_CAP} more"] + [""] * (len(nh_cols) - 1))
         parts.append(_section(f"Not Happy tickets ({len(nh)})", [h for _, h, _ in nh_cols],
                               [w for _, _, w in nh_cols], nh_rows, [[None] * len(nh_cols) for _ in nh_rows],
                               FULL, font=10.2))
@@ -3440,7 +3672,7 @@ def make_branch_summary_png(analysis: Dict[str, Any], show_coverage: bool = Fals
         out.paste(i, (0, y))
         y += i.height
     buf = io.BytesIO()
-    out.save(buf, format="PNG")
+    out.save(buf, format="PNG", compress_level=1)
     return buf.getvalue()
 
 
