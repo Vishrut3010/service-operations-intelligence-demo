@@ -409,14 +409,14 @@ def canonical_labels(series: pd.Series, blank: str = "Unspecified") -> pd.Series
     return keys.map(lambda k: mapping.get(k, blank) if k else blank)
 
 
-AGE_PIVOT_COLUMNS = ["0 days", "1 day", "2 days", "3 days", "4+ days",
+AGE_PIVOT_COLUMNS = ["2 days", "3 days", "4+ days",
                      "Grand Total", "More than 2 days", "More than 3 days"]
 
 
 def age_pivot(df: pd.DataFrame, group_aliases: Sequence[str], group_name: str) -> pd.DataFrame:
     """Exact-day age pivot over one row per active ticket, mirroring the branch PivotTable.
 
-    Buckets are exact Days Old values (0, 1, 2, 3, then 4+). "More than 2 days" and
+    Buckets are exact Days Old values (2, 3, then 4+). "More than 2 days" and
     "More than 3 days" are separate threshold counts, not additional buckets. The unit
     counted is the consolidated active ticket (one row per distinct Ticket No).
     Pass group_aliases=[] for a single branch-level row.
@@ -427,8 +427,6 @@ def age_pivot(df: pd.DataFrame, group_aliases: Sequence[str], group_name: str) -
     work = pd.DataFrame({"Days": pd.to_numeric(df["Days Old"], errors="coerce").fillna(0).astype(int)})
     gcol = find_col(df, list(group_aliases)) if group_aliases else None
     work[group_name] = canonical_labels(df[gcol]).to_numpy() if gcol else "Hyderabad Branch"
-    work["0 days"] = (work["Days"] == 0).astype(int)
-    work["1 day"] = (work["Days"] == 1).astype(int)
     work["2 days"] = (work["Days"] == 2).astype(int)
     work["3 days"] = (work["Days"] == 3).astype(int)
     work["4+ days"] = (work["Days"] >= 4).astype(int)
@@ -998,7 +996,7 @@ def _age_summary_frame(priorities: pd.DataFrame) -> pd.DataFrame:
 
 _FRANCHISE_SUMMARY_COLUMNS = ["Franchise", "Pending Tickets", "Aged >2 Days", "Aged >3 Days", "Aged 7+ Days",
                               "Escalated Tickets", "Repeat-call Flags", "Average Age (days)"]
-_EXECUTIVE_SUMMARY_COLUMNS = ["Executive", "Pending Tickets", "0 days", "1 day", "2 days", "3 days", "4+ days",
+_EXECUTIVE_SUMMARY_COLUMNS = ["Executive", "Pending Tickets", "2 days", "3 days", "4+ days",
                               "Aged >2 Days", "Aged >3 Days", "Aged 7+ Days", "Escalated Tickets",
                               "Repeat-call Flags", "Overdue Scheduled", "Average Age (days)"]
 
@@ -1037,8 +1035,6 @@ def _executive_summary_frame(priorities: pd.DataFrame) -> pd.DataFrame:
     t["_d"] = _days_series(t)
     out = t.groupby("Executive", dropna=False).agg(
         **{"Pending Tickets": ("Ticket No", "count"),
-           "0 days": ("_d", lambda x: int((x == 0).sum())),
-           "1 day": ("_d", lambda x: int((x == 1).sum())),
            "2 days": ("_d", lambda x: int((x == 2).sum())),
            "3 days": ("_d", lambda x: int((x == 3).sum())),
            "4+ days": ("_d", lambda x: int((x >= 4).sum())),
@@ -2742,7 +2738,7 @@ def build_group_table(analysis: Dict[str, Any], group: str = "executive") -> Dic
 
     def row(key: str, label: str) -> Dict[str, Any]:
         if key not in rows:
-            rows[key] = {"label": label, "d0": 0, "d1": 0, "a": 0, "b": 0, "pending": 0,
+            rows[key] = {"label": label, "a": 0, "b": 0, "pending": 0,
                          "closures": None, "css_n": None, "happy": 0, "nothappy": 0, "amc": None}
         return rows[key]
 
@@ -2753,8 +2749,6 @@ def build_group_table(analysis: Dict[str, Any], group: str = "executive") -> Dic
         for key, label, d in zip(pend["__key"], pend["__label"], days):
             r = row(key, label)
             r["pending"] += 1
-            r["d0"] += int(d == 0)
-            r["d1"] += int(d == 1)
             r["a"] += int(d > AGED_A)
             r["b"] += int(d > AGED_B)
 
@@ -2843,11 +2837,11 @@ def build_group_table(analysis: Dict[str, Any], group: str = "executive") -> Dic
     for r in data:
         derive(r)
 
-    total = {"label": "Grand Total", "d0": 0, "d1": 0, "a": 0, "b": 0, "pending": 0,
+    total = {"label": "Grand Total", "a": 0, "b": 0, "pending": 0,
              "closures": 0 if has_closures else None, "css_n": 0 if has_csat else None,
              "happy": 0, "nothappy": 0, "amc": 0 if has_amc else None}
     for r in data:
-        for k in ("d0", "d1", "a", "b", "pending", "happy", "nothappy"):
+        for k in ("a", "b", "pending", "happy", "nothappy"):
             total[k] += r[k]
         for k in ("closures", "css_n", "amc"):
             if total[k] is not None:
@@ -2974,8 +2968,7 @@ def make_group_heatmap_png(analysis: Dict[str, Any], group: str = "executive", s
     rows, total, day = t["rows"], t["total"], t["closure_day"]
     name = "Executive" if group == "executive" else "Franchise"
     # (key, header, width, high_is_good or None for uncoloured, formatter)
-    cols = [("d0", "0 Days", 1.0, None, _num), ("d1", "1 Day", 1.0, None, _num),
-            ("a", f">{AGED_A} Days", 1.05, False, _num), ("b", f">{AGED_B} Days", 1.05, False, _num),
+    cols = [("a", f">{AGED_A} Days", 1.05, False, _num), ("b", f">{AGED_B} Days", 1.05, False, _num),
             ("pending", "Total Pending", 1.35, False, _num), ("closures", f"Closures {day:%d/%m}", 1.5, True, _num),
             ("css_pct", "CSS %", 1.05, True, _pct)]
     if show_coverage:
@@ -3103,23 +3096,23 @@ def make_branch_summary_png(analysis: Dict[str, Any], show_coverage: bool = Fals
 
     # 1) headline strip
     ages = {r["Age Bucket"]: int(r["Unique Tickets"]) for _, r in analysis["age_summary"].iterrows()}
-    head_h = ["Active Pending", "0 Days", "1 Day", "2 Days", "3 Days", "4–6 Days", "7+ Days", ">2 Days",
+    head_h = ["Active Pending", "2 Days", "3 Days", "4–6 Days", "7+ Days", ">2 Days",
               f"Closures {day:%d/%m}", "CSS %"] + (["Coverage"] if show_coverage else []) + ["AMC"]
-    head_v = [_num(len(pri)), _num(ages.get("0 days", 0)), _num(ages.get("1 day", 0)), _num(ages.get("2 days", 0)),
+    head_v = [_num(len(pri)), _num(ages.get("2 days", 0)),
               _num(ages.get("3 days", 0)), _num(ages.get("4–6 days", 0)), _num(ages.get("7+ days", 0)),
               _num(int((days > 2).sum())), _num(tot["closures"]), _pct(tot["css_pct"])] + ([_pct(tot["coverage"])] if show_coverage else []) + [_num(tot["amc"])]
     red_soft, amber_soft = "#F8B4B5", "#FFE699"
     head_f: List[Optional[str]] = [None] * len(head_v)
-    head_f[6] = red_soft if ages.get("7+ days", 0) else None
-    head_f[7] = amber_soft if int((days > 2).sum()) else None
+    head_f[4] = red_soft if ages.get("7+ days", 0) else None
+    head_f[5] = amber_soft if int((days > 2).sum()) else None
     subtitle = f"{scope}  |  Pending as of {snap:%d %b %Y, %I:%M %p}"
     parts = [_draw_table("Service Operations — Branch Summary", subtitle, head_h,
-                         [1.3] + [0.9] * 7 + [1.2, 0.9] + ([1.0] if show_coverage else []) + [0.8], ["center"] * len(head_h), [head_v], [head_f],
+                         [1.3] + [0.9] * 5 + [1.2, 0.9] + ([1.0] if show_coverage else []) + [0.8], ["center"] * len(head_h), [head_v], [head_f],
                          None, None, "", row_h=0.46, font=11, fixed_width=FULL, title_size=15)]
 
     # 2) executive-wise table (same as the executive heatmap)
     ex_rows = tbl["rows"]
-    keys = [("d0", None, _num), ("d1", None, _num), ("a", False, _num), ("b", False, _num), ("pending", False, _num),
+    keys = [("a", False, _num), ("b", False, _num), ("pending", False, _num),
             ("closures", True, _num), ("css_pct", True, _pct)]
     if show_coverage:
         keys.append(("coverage", True, _pct))
@@ -3128,10 +3121,10 @@ def make_branch_summary_png(analysis: Dict[str, Any], show_coverage: bool = Fals
     body = [[r["label"]] + [fmt(r.get(k)) for k, _, fmt in keys] for r in ex_rows]
     fills = [[None] + [cols_fill[k][i] if k in cols_fill else None for k, _, _ in keys] for i in range(len(ex_rows))]
     total_row = [tot["label"]] + [fmt(tot.get(k)) for k, _, fmt in keys]
-    parts.append(_section("Executive-wise", ["Executive", "0 Days", "1 Day", f">{AGED_A} Days", f">{AGED_B} Days",
+    parts.append(_section("Executive-wise", ["Executive", f">{AGED_A} Days", f">{AGED_B} Days",
                                              "Total Pending", f"Closures {day:%d/%m}", "CSS %"]
                           + (["Coverage"] if show_coverage else []) + ["AMC"],
-                          [2.7, 1.0, 1.0, 1.05, 1.05, 1.35, 1.5, 1.05] + ([1.2] if show_coverage else []) + [0.9], body, fills, FULL,
+                          [2.7, 1.05, 1.05, 1.35, 1.5, 1.05] + ([1.2] if show_coverage else []) + [0.9], body, fills, FULL,
                           font=10.2, total=total_row))
 
     # 3) reasons | franchises with aged calls
