@@ -757,12 +757,13 @@ if _FRAGMENT is not None:
     render_interactive_heatmap = _FRAGMENT(render_interactive_heatmap)
 
 
-def render_top20_table(va: dict, kind: str = "priority") -> None:
-    """Oldest pending calls as a native, heat-coloured table. kind="priority": the Top 20 layout (with share
-    columns); kind="top": the Top Pending Calls heatmap columns."""
+def render_top20_table(va: dict, kind: str = "top") -> None:
+    """The 20 oldest pending calls as a native, heat-coloured table (Pending Reason and share columns included)."""
     mode = va.get("scope_mode", "branch")
-    top = va.get("top20") if kind == "priority" else va["priorities"].head(20).copy()
-    if kind == "top" and "Order" not in top.columns:
+    top = va.get("top20")
+    if top is None or top.empty:
+        top = va["priorities"].head(20).copy()
+    if "Order" not in top.columns:
         top = top.assign(Order=range(1, len(top) + 1))
     if top is None or top.empty:
         st.info("No pending calls to show.")
@@ -770,10 +771,9 @@ def render_top20_table(va: dict, kind: str = "priority") -> None:
     cols = [("Order", "No."), ("Ticket No", "Ticket No"), ("Days Old", "Days Old"), ("Customer Name", "Customer Name"),
             ("Franchise Name", "Franchise Name"), ("Service Executive Name", "Service Executive Name"),
             ("Technician Name", "Technician Name"), ("Call Type", "Call Type"), ("Status", "Status")]
-    if kind == "top":
-        if "Pending Reason" in top.columns and not top["Pending Reason"].map(clean_text).eq("").all():
-            cols.append(("Pending Reason", "Pending Reason"))
-    elif mode == "branch":
+    if "Pending Reason" in top.columns and not top["Pending Reason"].map(clean_text).eq("").all():
+        cols.append(("Pending Reason", "Pending Reason"))
+    if mode == "branch":
         cols.append(("Executive % of Top 20", "Exec. % of Top 20"))
     elif mode == "executive":
         cols.append(("Franchise % of Top 20", "Franchise % of Top 20"))
@@ -823,7 +823,7 @@ def render_outputs(view_analysis: dict, view_key: str, name_suffix: str = "") ->
         return
 
     mode = view_analysis.get("scope_mode", "branch")
-    options = ["top", "management", "priority"]
+    options = ["top", "management"]
     if mode in {"branch", "franchise"}:
         options.insert(0, "executive")
     if mode in {"branch", "executive"}:
@@ -858,9 +858,9 @@ def render_outputs(view_analysis: dict, view_key: str, name_suffix: str = "") ->
                 key=f"download_{pick}_{view_key}_{name_suffix}")
         return
 
-    if pick in {"top", "priority"}:
+    if pick == "top":
         # Live table first; the PNG is only drawn if you ask for it.
-        render_top20_table(view_analysis, "top" if pick == "top" else "priority")
+        render_top20_table(view_analysis)
         png_key = (upload_fingerprint, view_key, name_suffix, str(view_analysis.get("analysis_date", "")),
                    int(view_analysis.get("current_unique_tickets", 0)), pick, False, ENGINE_VERSION)
         png_cache = st.session_state.setdefault("_report_png_cache", {})
