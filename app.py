@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import io
 import hashlib
+import os
 from pathlib import Path
 
 import pandas as pd
@@ -15,6 +16,14 @@ from service_ops_engine_v3 import (
     make_branch_summary_png, make_group_heatmap_png, make_top_pending_heatmap_png,
     make_sa_productivity_png,
 )
+
+import service_ops_engine_v3 as _engine_module
+
+# Changes whenever the engine file changes, so old cached report images are never reused after an update.
+try:
+    ENGINE_VERSION = str(int(os.path.getmtime(_engine_module.__file__)))
+except Exception:
+    ENGINE_VERSION = "0"
 
 APP_TITLE = "Service Operations Intelligence"
 
@@ -617,7 +626,7 @@ def render_outputs(view_analysis: dict, view_key: str, name_suffix: str = "") ->
     # Only the picked image is drawn; each one is cached for the session so revisits are instant.
     upload_fingerprint = st.session_state.get("_upload_fingerprint", "no_upload")
     cache_key = (upload_fingerprint, view_key, name_suffix, str(view_analysis.get("analysis_date", "")),
-                 int(view_analysis.get("current_unique_tickets", 0)), pick, bool(show_coverage))
+                 int(view_analysis.get("current_unique_tickets", 0)), pick, bool(show_coverage), ENGINE_VERSION)
     image_cache = st.session_state.setdefault("_report_png_cache", {})
     try:
         if cache_key not in image_cache:
