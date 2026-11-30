@@ -2838,7 +2838,8 @@ def build_group_table(analysis: Dict[str, Any], group: str = "executive") -> Dic
         cl = r["closures"]
         r["coverage"] = (100.0 * n / cl) if (cl and n is not None) else (0.0 if cl == 0 and n is not None else None)
 
-    data = sorted(rows.values(), key=lambda r: (-(r["closures"] or 0), -r["pending"], r["label"].lower()))
+    # Worst first: most pending calls on top, then more calls older than 4 / 3 days, then name.
+    data = sorted(rows.values(), key=lambda r: (-r["pending"], -r["b"], -r["a"], r["label"].lower()))
     for r in data:
         derive(r)
 
