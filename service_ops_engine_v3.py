@@ -2866,7 +2866,7 @@ TEXT = "#1F2328"
 
 # ">3 Days" / ">4 Days" columns = MORE THAN 3 / 4 days (strictly greater), as in the IFB Pending Call Bot.
 AGED_A, AGED_B, AGED_C, AGED_D = 2, 3, 4, 7
-DRAW_DPI = 110   # report image resolution: ~2x faster to draw than 160, still sharp on screen
+DRAW_DPI = 160   # same resolution as the original images (the PIL table renderer is fast at any dpi)
 
 
 def _age_band(days: pd.Series) -> pd.Series:
@@ -3526,6 +3526,16 @@ def _text_png(lines: List[str], width_in: float, size: float = 8.2) -> bytes:
 
 
 def make_branch_summary_png(analysis: Dict[str, Any], show_coverage: bool = False) -> bytes:
+    """One-page branch summary. It stacks ~9 tables into one tall image, so it is drawn at 120 dpi to stay quick."""
+    global DRAW_DPI
+    saved, DRAW_DPI = DRAW_DPI, 120
+    try:
+        return _make_branch_summary_png_impl(analysis, show_coverage)
+    finally:
+        DRAW_DPI = saved
+
+
+def _make_branch_summary_png_impl(analysis: Dict[str, Any], show_coverage: bool = False) -> bytes:
     """Clean one-page branch summary built from stacked heatmap-style tables."""
     from PIL import Image
 
