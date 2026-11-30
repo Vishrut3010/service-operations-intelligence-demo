@@ -3628,6 +3628,31 @@ def _text_png(lines: List[str], width_in: float, size: float = 8.2) -> bytes:
     return buf.getvalue()
 
 
+def _sa_closures_today(analysis: Dict[str, Any], daily_target: int = 6):
+    """Calls closed on the closure day (the same "today" as the Closures column), per Service Ambassador.
+    Only that one day is counted, from the Soft Closure report, with the same exclusions as the Closures
+    column. Returns (rows, day) where rows = [(sa, franchise, done)] sorted by done, or (None, None)."""
+    done, cday = _bot_soft_closure_rows(analysis)
+    if done is None or done.empty:
+        return None, None
+    mode, sel = analysis.get("scope_mode", "branch"), analysis.get("scope_selection", "")
+    done, _ = _filter_to_scope(done, mode, sel)
+    done = done.loc[~excluded_executive_mask(done)]
+    tech_col = find_col(done, ["Technician Name", "Service Ambassador", "Service Ambassador Name", "Technician"])
+    fr_col = find_col(done, FRANCHISE_ALIASES)
+    tk = get_ticket_col(done)
+    if done.empty or not tech_col or not tk:
+        return None, None
+    frame = pd.DataFrame({
+        "sa": done[tech_col].map(lambda v: clean_text(v) or "Unspecified SA"),
+        "fr": done[fr_col].map(lambda v: clean_text(v) or "Unspecified franchise") if fr_col else "",
+        "tk": done[tk].map(clean_text)})
+    frame = frame[frame["tk"].ne("")].drop_duplicates("tk", keep="first")
+    grp = frame.groupby(["sa", "fr"], dropna=False)["tk"].nunique().reset_index(name="n")
+    grp = grp.sort_values(["n", "sa"], ascending=[False, True], kind="stable")
+    return [(r.sa, r.fr, int(r.n)) for r in grp.itertuples(index=False)], cday
+
+
 def make_branch_summary_png(analysis: Dict[str, Any], show_coverage: bool = False) -> bytes:
     """One-page branch summary. It stacks ~9 tables into one tall image, drawn at 220 dpi so text stays sharp when zoomed."""
     global DRAW_DPI
@@ -3701,15 +3726,28 @@ def _make_branch_summary_png_impl(analysis: Dict[str, Any], show_coverage: bool 
     parts.append(("row", [reason_sec, fr_sec]))
 
     # 4) SA productivity | customer feedback
-    sa = analysis.get("sa_productivity_hierarchy", pd.DataFrame())
     sa_rows, sa_fills = [], []
-    if sa is not None and not sa.empty:
-        sa6 = sa.sort_values("Calls Done", ascending=False, kind="stable").head(6)
-        pct = [float(v) for v in pd.to_numeric(sa6["Target Achievement (%)"], errors="coerce").fillna(0)]
-        sa_rows = [[clean_text(r["Service Ambassador"]), clean_text(r["Franchise"]), f"{int(r['Calls Done'])}/{int(r['Daily Target'])}",
-                    f"{p:.0f}%"] for (_, r), p in zip(sa6.iterrows(), pct)]
-        sa_fills = [[None, None, None, _scale_color(p_, 0.0, 75.0, 100.0, True)] for p_ in pct]
-    sa_sec = _section("Service ambassador closures vs daily target (top 6)",
+    sa_title = "Service ambassador closures today vs daily target (top 6)"
+    sa_today, sa_day = None, None
+    try:
+        sa_today, sa_day = _sa_closures_today(analysis, 6)
+    except Exception:
+        sa_today = None
+    if sa_today is not None:
+        sa_title = f"Service ambassador closures today ({sa_day:%d %b}) vs daily target (top 6)"
+        for sa_name, sa_fr, n_done in sa_today[:6]:
+            p_ = 100.0 * n_done / 6
+            sa_rows.append([sa_name, sa_fr, f"{n_done}/6", f"{p_:.0f}%"])
+            sa_fills.append([None, None, None, _scale_color(p_, 0.0, 75.0, 100.0, True)])
+    else:
+        sa = analysis.get("sa_productivity_hierarchy", pd.DataFrame())
+        if sa is not None and not sa.empty:
+            sa6 = sa.sort_values("Calls Done", ascending=False, kind="stable").head(6)
+            pct = [float(v) for v in pd.to_numeric(sa6["Target Achievement (%)"], errors="coerce").fillna(0)]
+            sa_rows = [[clean_text(r["Service Ambassador"]), clean_text(r["Franchise"]), f"{int(r['Calls Done'])}/{int(r['Daily Target'])}",
+                        f"{p:.0f}%"] for (_, r), p in zip(sa6.iterrows(), pct)]
+            sa_fills = [[None, None, None, _scale_color(p_, 0.0, 75.0, 100.0, True)] for p_ in pct]
+    sa_sec = _section(sa_title,
                       ["Service Ambassador", "Franchise", "Done / Target", "Achieved"], [2.2, 2.6, 1.3, 1.1],
                       sa_rows, sa_fills, HALF)
     fm = analysis.get("csat_metrics", {})
