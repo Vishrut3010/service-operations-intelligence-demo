@@ -662,11 +662,17 @@ def render_interactive_heatmap(va: dict, group: str, view_key: str, name_suffix:
                 f'{_html.escape(text)}</div>')
 
     widths = [2.6] + [1] * len(spec)
-    css: list[str] = []
+    # Keep the column headings pinned just under Streamlit's top bar while you scroll the table.
+    css: list[str] = [
+        'div[data-testid="stLayoutWrapper"]:has(.hm-head), div[data-testid="stHorizontalBlock"]:has(.hm-head)'
+        '{position:sticky;top:3.75rem;z-index:99;background:#151F29;padding:6px 0 4px 0;'
+        'box-shadow:0 6px 8px -6px rgba(0,0,0,.6);}'
+    ]
     st.caption("Click any call count to open all the details of those calls. Total Pending adds the four age "
                "columns, so one call can be counted in several columns.")
-    for col, head in zip(st.columns(widths), [name] + [h for _, h, _, _, _ in spec]):
-        col.markdown(cell_html(head, HEADER_FILL, bold=True), unsafe_allow_html=True)
+    for n_, (col, head) in enumerate(zip(st.columns(widths), [name] + [h for _, h, _, _, _ in spec])):
+        marker = '<span class="hm-head"></span>' if n_ == 0 else ""
+        col.markdown(marker + cell_html(head, HEADER_FILL, bold=True), unsafe_allow_html=True)
 
     body = list(enumerate(rows)) + [(len(rows), total)]
     for i, r in body:
