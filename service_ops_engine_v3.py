@@ -2343,14 +2343,16 @@ def make_management_png(analysis: Dict[str, Any]) -> bytes:
     red = "#F0737B"
     green = "#4CC38F"
     blue = "#5AA3D6"
-    ink = "#D3DDE6"
-    muted = "#9DAFBF"
-    grid = "#2B3A48"
+    ink = "#EEF3F8"
+    muted = "#C2D0DC"
+    grid = "#34475A"
     page = "#0F1720"
     mode = analysis.get("scope_mode", "branch")
     selection = clean_text(analysis.get("scope_selection", ""))
 
-    fig = plt.figure(figsize=(16, 10.5), dpi=260, facecolor=page)
+    # 12.8 x 9.2 in at the same 260 dpi (was 16 x 10.5): every label is 25% larger relative to the page and
+    # there are about 28% fewer pixels to draw and encode.
+    fig = plt.figure(figsize=(12.8, 9.2), dpi=260, facecolor=page)
     if mode == "franchise":
         heading = "SERVICE OPERATIONS | FRANCHISE DAILY UPDATE"
         scope_subtitle = f"Franchise: {selection}"
@@ -2684,7 +2686,7 @@ def make_management_png(analysis: Dict[str, Any]) -> bytes:
              ha="right", va="center", fontsize=7.2, color=muted)
 
     buf = io.BytesIO()
-    fig.savefig(buf, format="png", facecolor=fig.get_facecolor())
+    fig.savefig(buf, format="png", facecolor=fig.get_facecolor(), pil_kwargs={"compress_level": 1})
     plt.close(fig)
     return buf.getvalue()
 
@@ -3256,15 +3258,21 @@ def _wrap_to_px(text: str, max_px: float, font) -> List[str]:
 def _draw_table(title: str, subtitle: str, headers: List[str], widths: List[float], aligns: List[str],
                 body: List[List[str]], fills: List[List[Optional[str]]], total_row: Optional[List[str]],
                 total_fills: Optional[List[Optional[str]]], footer: str, row_h: float = 0.40,
-                font: float = 10.5, fixed_width: Optional[float] = None, title_size: float = 15) -> bytes:
-    """Same report table as before, drawn directly with PIL (many times faster than matplotlib)."""
+                font: float = 10.5, fixed_width: Optional[float] = None, title_size: float = 15,
+                sub_size: float = 9, foot_size: float = 8, return_image: bool = False):
+    """Same report table as before, drawn directly with PIL (many times faster than matplotlib).
+    return_image=True hands back the PIL image itself, so callers that stack tables skip a PNG encode/decode."""
     try:
         from PIL import Image, ImageDraw
         f_norm, f_bold = _pil_font(font, False), _pil_font(font, True)
-        f_title, f_sub, f_foot = _pil_font(title_size, True), _pil_font(9, False), _pil_font(8, False)
+        f_title, f_sub, f_foot = _pil_font(title_size, True), _pil_font(sub_size, False), _pil_font(foot_size, False)
     except Exception:
-        return _draw_table_mpl(title, subtitle, headers, widths, aligns, body, fills, total_row, total_fills,
-                               footer, row_h, font, fixed_width, title_size)
+        png = _draw_table_mpl(title, subtitle, headers, widths, aligns, body, fills, total_row, total_fills,
+                              footer, row_h, font, fixed_width, title_size)
+        if return_image:
+            from PIL import Image
+            return Image.open(io.BytesIO(png)).convert("RGB")
+        return png
 
     dpi = float(DRAW_DPI)
     if fixed_width:
@@ -3328,8 +3336,9 @@ def _draw_table(title: str, subtitle: str, headers: List[str], widths: List[floa
     title_lines = _wrap_to_px(title, head_px, f_title)
     sub_lines = _wrap_to_px(subtitle, head_px, f_sub) if subtitle else []
     t_line = title_size * 1.25 / 72.0
-    s_line = 9 * 1.40 / 72.0
-    title_h = (0.78 if subtitle else 0.50) + (len(title_lines) - 1) * t_line + max(len(sub_lines) - 1, 0) * s_line
+    s_line = sub_size * 1.40 / 72.0
+    title_h = ((0.78 if subtitle else 0.50) + max(0.0, (title_size - 15) * 0.012)
+               + (len(title_lines) - 1) * t_line + max(len(sub_lines) - 1, 0) * s_line)
     foot_h = (0.22 + 0.19 * len(foot_lines)) if foot_lines else 0.02
     H = title_h + head_h + sum(body_hs) + total_h + foot_h + pad
     img = Image.new("RGB", (int(round((W + 2 * pad) * dpi)), int(round((H + pad) * dpi))), "white")
@@ -3378,6 +3387,8 @@ def _draw_table(title: str, subtitle: str, headers: List[str], widths: List[floa
     for i, line in enumerate(foot_lines):
         d.text((pad * dpi, y + (0.22 + 0.19 * i) * dpi), line, font=f_foot, fill="#5B6570", anchor="lm")
 
+    if return_image:
+        return img
     buf = io.BytesIO()
     img.save(buf, format="PNG", compress_level=1)
     return buf.getvalue()
@@ -3590,15 +3601,15 @@ def make_top_pending_heatmap_png(analysis: Dict[str, Any], n: int = 20) -> bytes
 
 
 # --------------------------------------------------------------------------- branch summary
-def _section(title, headers, widths, rows, fills, fixed_width, font=9.8, subtitle="", total=None):
+def _section(title, headers, widths, rows, fills, fixed_width, font=12.2, subtitle="", total=None):
     """One compact table section; shows a 'No data' row when empty."""
     if not rows:
         rows = [["No data available"] + [""] * (len(headers) - 1)]
         fills = [[None] * len(headers)]
     aligns = ["left"] + ["center"] * (len(headers) - 1)
     return _draw_table(title, subtitle, headers, widths, aligns, rows, fills, total,
-                       [HEADER_FILL] * len(headers) if total else None, "", row_h=0.37, font=font,
-                       fixed_width=fixed_width, title_size=12)
+                       [HEADER_FILL] * len(headers) if total else None, "", row_h=0.47, font=font,
+                       fixed_width=fixed_width, title_size=15, return_image=True)
 
 
 def _colour_column(values: List[Optional[float]], high_is_good: bool) -> List[Optional[str]]:
@@ -3626,6 +3637,25 @@ def _text_png(lines: List[str], width_in: float, size: float = 8.2) -> bytes:
     fig.savefig(buf, format="png", facecolor="white", pil_kwargs={"compress_level": 1})
     plt.close(fig)
     return buf.getvalue()
+
+
+def _text_img(lines: List[str], width_in: float, size: float = 10.5, ink: str = "#4A5560"):
+    """Footnote block drawn with PIL (no matplotlib figure), wrapped to the page width."""
+    from PIL import Image, ImageDraw
+    dpi = float(DRAW_DPI)
+    fnt = _pil_font(size, False)
+    pad = 0.18
+    max_px = (width_in - 2 * pad) * dpi
+    wrapped: List[str] = []
+    for line in lines:
+        wrapped.extend(_wrap_to_px(line, max_px, fnt))
+    pitch = size * 1.5 / 72.0
+    h = 0.12 + pitch * len(wrapped) + 0.05
+    img = Image.new("RGB", (int(round(width_in * dpi)), int(round(h * dpi))), "white")
+    d = ImageDraw.Draw(img)
+    for i, ln in enumerate(wrapped):
+        d.text((pad * dpi, (0.14 + pitch * i) * dpi), ln, font=fnt, fill=ink, anchor="lm")
+    return img
 
 
 def _sa_closures_today(analysis: Dict[str, Any], daily_target: int = 6):
@@ -3667,7 +3697,8 @@ def _make_branch_summary_png_impl(analysis: Dict[str, Any], show_coverage: bool 
     """Clean one-page branch summary built from stacked heatmap-style tables."""
     from PIL import Image
 
-    FULL, HALF = 16.8, 8.22
+    FULL = 12.4                                   # page width in inches (was 16.8): same dpi, bigger text, fewer pixels
+    HALF = (FULL + 0.36) / 2 - 0.36
     snap = analysis["current_pending_report"]["snapshot_dt"]
     scope = analysis.get("scope_label", "Hyderabad Branch")
     tbl = build_group_table(analysis, "executive")
@@ -3690,7 +3721,8 @@ def _make_branch_summary_png_impl(analysis: Dict[str, Any], show_coverage: bool 
     subtitle = f"{scope}  |  Pending as of {snap:%d %b %Y, %I:%M %p}"
     parts = [_draw_table("Service Operations — Branch Summary", subtitle, head_h,
                          [1.3] + [0.9] * 5 + [1.2, 0.9] + ([1.0] if show_coverage else []), ["center"] * len(head_h), [head_v], [head_f],
-                         None, None, "", row_h=0.46, font=11, fixed_width=FULL, title_size=15)]
+                         None, None, "", row_h=0.62, font=14, fixed_width=FULL, title_size=21, sub_size=11.5,
+                         return_image=True)]
 
     # 2) executive-wise table (same as the executive heatmap)
     ex_rows = tbl["rows"]
@@ -3706,7 +3738,7 @@ def _make_branch_summary_png_impl(analysis: Dict[str, Any], show_coverage: bool 
                                              f">{AGED_C} Days", f">{AGED_D} Days", "Total Pending", f"Closures {day:%d/%m}", "CSS %"]
                           + (["Coverage"] if show_coverage else []),
                           [2.7, 1.05, 1.05, 1.05, 1.05, 1.35, 1.5, 1.05] + ([1.2] if show_coverage else []), body, fills, FULL,
-                          font=10.2, total=total_row))
+                          font=12.8, total=total_row))
 
     # 3) reasons | franchises with aged calls
     reasons = analysis["pendency_reason_summary"].head(6)
@@ -3727,14 +3759,14 @@ def _make_branch_summary_png_impl(analysis: Dict[str, Any], show_coverage: bool 
 
     # 4) SA productivity | customer feedback
     sa_rows, sa_fills = [], []
-    sa_title = "Service ambassador closures today vs daily target (top 6)"
+    sa_title = "SA closures today vs 6/day target"
     sa_today, sa_day = None, None
     try:
         sa_today, sa_day = _sa_closures_today(analysis, 6)
     except Exception:
         sa_today = None
     if sa_today is not None:
-        sa_title = f"Service ambassador closures today ({sa_day:%d %b}) vs daily target (top 6)"
+        sa_title = f"SA closures today ({sa_day:%d %b}) vs 6/day target"
         for sa_name, sa_fr, n_done in sa_today[:6]:
             p_ = 100.0 * n_done / 6
             sa_rows.append([sa_name, sa_fr, f"{n_done}/6", f"{p_:.0f}%"])
@@ -3748,7 +3780,7 @@ def _make_branch_summary_png_impl(analysis: Dict[str, Any], show_coverage: bool 
                         f"{p:.0f}%"] for (_, r), p in zip(sa6.iterrows(), pct)]
             sa_fills = [[None, None, None, _scale_color(p_, 0.0, 75.0, 100.0, True)] for p_ in pct]
     sa_sec = _section(sa_title,
-                      ["Service Ambassador", "Franchise", "Done / Target", "Achieved"], [2.2, 2.6, 1.3, 1.1],
+                      ["Service Ambassador", "Franchise", "Done / Target", "Achieved"], [2.0, 2.4, 1.3, 1.45],
                       sa_rows, sa_fills, HALF)
     fm = analysis.get("csat_metrics", {})
     fb_rows = []
@@ -3762,7 +3794,7 @@ def _make_branch_summary_png_impl(analysis: Dict[str, Any], show_coverage: bool 
         r_.append(", ".join(nh_ids_all) if (r_[0] == "NOT HAPPY" and nh_ids_all) else "")
     fb_fill = [[None, None, None, None] for _ in fb_rows]
     fb_sec = _section("Customer feedback", ["Feedback", "Count", "Share", "Not Happy ticket IDs"],
-                      [1.5, 0.8, 0.8, 3.6], fb_rows, fb_fill, HALF)
+                      [1.5, 1.05, 0.95, 3.2], fb_rows, fb_fill, HALF)
     parts.append(("row", [sa_sec, fb_sec]))
 
     nh = analysis.get("not_happy_detail")
@@ -3780,7 +3812,7 @@ def _make_branch_summary_png_impl(analysis: Dict[str, Any], show_coverage: bool 
             nh_rows.append([f"+ {len(nh) - NH_CAP} more"] + [""] * (len(nh_cols) - 1))
         parts.append(_section(f"Not Happy tickets ({len(nh)})", [h for _, h, _ in nh_cols],
                               [w for _, _, w in nh_cols], nh_rows, [[None] * len(nh_cols) for _ in nh_rows],
-                              FULL, font=10.2))
+                              FULL, font=12.4))
 
     # 5) footer notes
     dq = analysis.get("data_quality_metrics", {})
@@ -3800,7 +3832,7 @@ def _make_branch_summary_png_impl(analysis: Dict[str, Any], show_coverage: bool 
 
     # ---- compose
     def img(b):
-        return Image.open(io.BytesIO(b)).convert("RGB")
+        return b if hasattr(b, "size") else Image.open(io.BytesIO(b)).convert("RGB")
 
     rows_img = []
     for p_ in parts:
@@ -3815,7 +3847,7 @@ def _make_branch_summary_png_impl(analysis: Dict[str, Any], show_coverage: bool 
             rows_img.append(canvas)
         else:
             rows_img.append(img(p_))
-    rows_img.append(img(_text_png(notes, FULL + 0.36)))
+    rows_img.append(_text_img(notes, FULL + 0.36, size=10.5))
     width = max(i.width for i in rows_img)
     out = Image.new("RGB", (width, sum(i.height for i in rows_img)), "white")
     y = 0
