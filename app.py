@@ -605,41 +605,44 @@ def _build_report_png(key: str, va: dict, show_coverage: bool) -> bytes:
 _DIALOG = getattr(st, "dialog", None) or getattr(st, "experimental_dialog", None)
 
 
-def _show_calls_popup(title: str, calls: pd.DataFrame, group: str, key: str) -> None:
-    """Pop-up with every detail of the clicked calls, plus a notepad-style view of a single call."""
-    def body() -> None:
-        st.caption(f"{len(calls):,} call(s) · oldest first")
-        hide_aliases = EXEC_ALIASES if group == "executive" else FRANCHISE_ALIASES
-        hide = find_col(calls, hide_aliases)           # the row you clicked already tells you this one
-        table = calls.drop(columns=[hide]) if hide else calls.copy()
-        keep = [c for c in table.columns if table[c].map(clean_text).ne("").any()]
-        table = table[keep].map(clean_text) if hasattr(table, "map") else table[keep].applymap(clean_text)
-        st.dataframe(table, use_container_width=True, hide_index=True)
-        st.download_button("↓ Download these calls (CSV)", table.to_csv(index=False).encode("utf-8"),
-                           file_name="calls.csv", mime="text/csv", key=f"{key}_csv")
-        ticket_col = find_col(calls, ["Ticket No", "TicketNo", "Ticket Number"])
-        if ticket_col and not calls.empty:
-            tickets = [clean_text(v) for v in calls[ticket_col].tolist()]
-            chosen = st.selectbox("Open one call as a note", tickets, key=f"{key}_pick")
-            row = calls.loc[calls[ticket_col].map(clean_text) == chosen].iloc[0]
-            lines = [f"{str(col):<26}: {clean_text(val)}" for col, val in row.items() if clean_text(val)]
-            st.text_area("Call note", "\n".join(lines), height=340, key=f"{key}_note_{chosen}", disabled=True)
+_POPUP_COLUMNS = [("Ticket No", "Ticket"), ("Days Old", "Days"), ("Customer Name", "Customer"),
+                  ("Franchise Name", "Franchise"), ("Service Executive Name", "Executive"),
+                  ("Technician Name", "Technician"), ("Call Type", "Call Type"), ("Status", "Status")]
 
+
+def _show_calls_popup(title: str, calls: pd.DataFrame, group: str, key: str) -> None:
+    """Small pop-up: just the essentials of each call."""
+    skip = "Service Executive Name" if group == "executive" else "Franchise Name"   # already shown by the row clicked
+    present = [(src, label) for src, label in _POPUP_COLUMNS if src in calls.columns and src != skip]
+    table = pd.DataFrame({label: calls[src].map(clean_text) for src, label in present})
+
+    def body() -> None:
+        height = min(40 + 35 * max(len(table), 1), 420)
+        st.dataframe(table, use_container_width=True, hide_index=True, height=height)
+
+    shown_title = f"{title} ({len(table):,})"
     if _DIALOG is None:                                 # very old Streamlit: show inline instead
-        st.subheader(title)
+        st.subheader(shown_title)
         body()
         return
     try:
-        _DIALOG(title, width="large")(body)()
+        _DIALOG(shown_title, width="large")(body)()
     except TypeError:
-        _DIALOG(title)(body)()
+        _DIALOG(shown_title)(body)()
 
 
 def render_interactive_heatmap(va: dict, group: str, view_key: str, name_suffix: str, show_coverage: bool) -> None:
     """The heatmap itself, drawn with live cells: click any call count to open the calls behind it."""
     import html as _html
 
-    table = build_group_table(va, group)
+    gt_cache = st.session_state.setdefault("_group_table_cache", {})
+    gt_key = (st.session_state.get("_upload_fingerprint", "no_upload"), view_key, name_suffix, group,
+              int(va.get("current_unique_tickets", 0)), ENGINE_VERSION)
+    if gt_key not in gt_cache:
+        gt_cache[gt_key] = build_group_table(va, group)
+        while len(gt_cache) > 12:
+            gt_cache.pop(next(iter(gt_cache)))
+    table = gt_cache[gt_key]
     rows, total, day = table["rows"], table["total"], table["closure_day"]
     name = "Executive" if group == "executive" else "Franchise"
     # (key, header, high_is_good, formatter, age threshold for the pop-up; "n/a" = not clickable)
@@ -692,6 +695,12 @@ def render_interactive_heatmap(va: dict, group: str, view_key: str, name_suffix:
     st.caption("Colour scale per column: green = better, red = worse. Total Pending = sum of the age columns.")
 
 
+# A click on a number only re-runs this table (not the whole page), which keeps it fast.
+_FRAGMENT = getattr(st, "fragment", None) or getattr(st, "experimental_fragment", None)
+if _FRAGMENT is not None:
+    render_interactive_heatmap = _FRAGMENT(render_interactive_heatmap)
+
+
 def render_outputs(view_analysis: dict, view_key: str, name_suffix: str = "") -> None:
     if view_analysis["current_unique_tickets"] <= 0:
         st.info("No active pending calls match this selection. Try another franchise or executive.")
@@ -715,8 +724,25 @@ def render_outputs(view_analysis: dict, view_key: str, name_suffix: str = "") ->
     show_coverage = st.checkbox("Include coverage column", value=False,
                                 key=f"show_cov_{view_key}_{name_suffix}")
 
-    # Only the picked image is drawn; each one is cached for the session so revisits are instant.
     upload_fingerprint = st.session_state.get("_upload_fingerprint", "no_upload")
+    if pick in {"executive", "franchise"}:
+        # Live table first (instant). The PNG is only drawn if you ask for it.
+        render_interactive_heatmap(view_analysis, pick, view_key, name_suffix, show_coverage)
+        png_key = (upload_fingerprint, view_key, name_suffix, str(view_analysis.get("analysis_date", "")),
+                   int(view_analysis.get("current_unique_tickets", 0)), pick, bool(show_coverage), ENGINE_VERSION)
+        png_cache = st.session_state.setdefault("_report_png_cache", {})
+        if png_key in png_cache or st.button("↓  Create PNG to download", key=f"mkpng_{pick}_{view_key}_{name_suffix}"):
+            if png_key not in png_cache:
+                with st.spinner("Drawing image…"):
+                    png_cache[png_key] = _build_report_png(pick, view_analysis, show_coverage)
+            st.download_button(
+                label=f"↓  Download {REPORT_LABELS[pick]}", data=png_cache[png_key],
+                file_name=f"{pick}_{view_key}{name_suffix}_{view_analysis['analysis_date'].isoformat()}.png",
+                mime="image/png", use_container_width=True, type="primary",
+                key=f"download_{pick}_{view_key}_{name_suffix}")
+        return
+
+    # Only the picked image is drawn; each one is cached for the session so revisits are instant.
     cache_key = (upload_fingerprint, view_key, name_suffix, str(view_analysis.get("analysis_date", "")),
                  int(view_analysis.get("current_unique_tickets", 0)), pick, bool(show_coverage), ENGINE_VERSION)
     image_cache = st.session_state.setdefault("_report_png_cache", {})
@@ -747,10 +773,7 @@ def render_outputs(view_analysis: dict, view_key: str, name_suffix: str = "") ->
         type="primary",
         key=f"download_{pick}_{view_key}_{name_suffix}",
     )
-    if pick in {"executive", "franchise"}:
-        render_interactive_heatmap(view_analysis, pick, view_key, name_suffix, show_coverage)
-    else:
-        st.image(png, use_container_width=True)
+    st.image(png, use_container_width=True)
 
 
 # The latest file of each report type is picked automatically (no confirmation step).
