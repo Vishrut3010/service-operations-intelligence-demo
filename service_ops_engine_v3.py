@@ -2406,6 +2406,26 @@ def make_management_png(analysis: Dict[str, Any]) -> bytes:
         ax.set_title(title, loc="left", color=navy, fontsize=10.3, fontweight="bold", pad=7)
         ax.text(0.02, 0.50, note, color=muted, fontsize=8.8, transform=ax.transAxes, va="center")
 
+    def fit_labels(ax, texts, fontsize, max_lines=2):
+        """Wrap y-axis labels to the room left of the axes inside their panel (pixel-measured), so a long
+        franchise/SA name wraps instead of spilling out of the panel. Shrinks the font a little, then
+        trims with an ellipsis, if it still needs more than max_lines."""
+        x0 = ax.get_position().x0
+        panel_left = 0.04 if x0 < 0.5 else 0.515
+        room_px = max(40.0, (x0 - panel_left - 0.010) * fig.get_figwidth() * fig.dpi - 6)
+        rend = fig.canvas.get_renderer()
+        for size in (fontsize, fontsize - 0.5, fontsize - 1.0, fontsize - 1.5):
+            out = [_wrap_cell(ax, rend, t, room_px, fontsize=size) for t in texts]
+            if all(len(x) <= max_lines for x in out):
+                break
+        res = []
+        for lines in out:
+            if len(lines) > max_lines:
+                lines = lines[:max_lines]
+                lines[-1] = lines[-1].rstrip()[:-1] + "…"
+            res.append("\n".join(lines))
+        return res, size
+
     def draw_hbar(ax, frame, label_col, value_col, title, share_col=None, max_rows=5, label_wrap=23):
         df = frame.copy() if frame is not None else pd.DataFrame()
         if df.empty or label_col not in df.columns or value_col not in df.columns:
@@ -2417,15 +2437,15 @@ def make_management_png(analysis: Dict[str, Any]) -> bytes:
             empty_axis(ax, title, "No records to display.")
             return
         df[label_col] = df[label_col].map(lambda x: clean_text(x) or "Unspecified")
-        labels = [textwrap.fill(v, width=label_wrap, break_long_words=False) for v in df[label_col].astype(str)]
+        labels, lab_size = fit_labels(ax, df[label_col].astype(str).tolist(), 7.3, max_lines=3)
         vals = df[value_col].to_numpy(dtype=float)
         y = np.arange(len(df))
         ax.barh(y, vals, color=blue, height=0.57)
         ax.set_yticks(y)
-        ax.set_yticklabels(labels, fontsize=7.5, color=ink)
+        ax.set_yticklabels(labels, fontsize=lab_size, color=ink)
         ax.invert_yaxis()
         style_axis(ax, title)
-        ax.tick_params(axis="y", labelsize=7.5, colors=ink, pad=4)
+        ax.tick_params(axis="y", labelsize=lab_size, colors=ink, pad=4)
         xmax = max(float(vals.max()), 1.0)
         ax.set_xlim(0, xmax * 1.48)
         if share_col and share_col in df.columns:
@@ -2575,17 +2595,18 @@ def make_management_png(analysis: Dict[str, Any]) -> bytes:
                 ex = clean_text(row.get("Executive", "")) or "Unspecified executive"
                 fr = clean_text(row.get("Franchise", "")) or "Unspecified franchise"
                 if simple_single_group or sa_name_counts.get(norm(sa), 0) == 1:
-                    labels.append(textwrap.fill(sa, width=22, break_long_words=False))
+                    labels.append(sa)
                 else:
-                    labels.append(textwrap.fill(f"{sa} · {fr} · {ex}", width=24, break_long_words=False))
+                    labels.append(f"{sa} · {fr} · {ex}")
+            labels, sa_lab_size = fit_labels(ax_sa, labels, 7.0, max_lines=3)
             values = sa_frame["Calls Done"].to_numpy(dtype=float)
             y_sa = np.arange(len(sa_frame))
             ax_sa.barh(y_sa, values, color=blue, height=0.58)
             ax_sa.set_yticks(y_sa)
-            ax_sa.set_yticklabels(labels, fontsize=7.0, color=ink)
+            ax_sa.set_yticklabels(labels, fontsize=sa_lab_size, color=ink)
             ax_sa.invert_yaxis()
             style_axis(ax_sa, "SA completed calls · 6/day target (top 6)", title_size=9.3)
-            ax_sa.tick_params(axis="y", labelsize=7.0, colors=ink, pad=3)
+            ax_sa.tick_params(axis="y", labelsize=sa_lab_size, colors=ink, pad=3)
             xmax = max(6.0, float(values.max()) if len(values) else 6.0)
             ax_sa.set_xlim(0, xmax * 1.48)
             ax_sa.axvline(6, color=red, linestyle="--", linewidth=1.0, alpha=0.8)
@@ -2904,7 +2925,7 @@ def _keys(df: pd.DataFrame, group: str, blank: str) -> Optional[pd.DataFrame]:
 
 
 
-def _bot_soft_closure_rows(analysis: Dict[str, Any]):
+def _bot_soft_closure_rows(analysis: Dict[str, Any], all_days: bool = False):
     """Closures exactly as the IFB bot counts them (insights.py, _soft_scope).
 
     Uses the Soft Closure report only: tickets de-duplicated (first row kept), rows whose
@@ -2936,7 +2957,8 @@ def _bot_soft_closure_rows(analysis: Dict[str, Any]):
     if df.empty:
         return None, None
     day_ts = sc.dt.normalize().max()                               # bot: latest closure date in the file
-    df = df.loc[sc.dt.normalize().eq(day_ts)].copy()
+    if not all_days:                                               # all_days=True: whole period in the file (coverage)
+        df = df.loc[sc.dt.normalize().eq(day_ts)].copy()
     ct = find_col(df, ["Call Type", "CallType"])
     if ct:
         df = df.loc[~df[ct].map(lambda v: norm(v) in SOFT_EXCLUDE_MARKERS)].copy()
@@ -2955,7 +2977,7 @@ def build_group_table(analysis: Dict[str, Any], group: str = "executive") -> Dic
     def row(key: str, label: str) -> Dict[str, Any]:
         if key not in rows:
             rows[key] = {"label": label, "a": 0, "b": 0, "c": 0, "d": 0, "pending": 0,
-                         "closures": None, "css_n": None, "happy": 0, "nothappy": 0}
+                         "closures": None, "closures_total": None, "css_n": None, "happy": 0, "nothappy": 0}
         return rows[key]
 
     # --- pending (already scoped by scope_analysis)
@@ -3006,6 +3028,35 @@ def build_group_table(analysis: Dict[str, Any], group: str = "executive") -> Dic
                         r = row(key, label)
                         r["closures"] = (r["closures"] or 0) + int(n)
 
+    # --- closures over the WHOLE period of the uploaded data (denominator for Coverage; not just one day)
+    has_closures_total = False
+    all_done, _d = _bot_soft_closure_rows(analysis, all_days=True)
+    if all_done is None:
+        orders = analysis.get("selected_report_orders", {}) or {}
+        cr = next((r for r in analysis.get("reports", []) if r.get("report_type") == "calls_registered"
+                   and int(r.get("upload_order", -1)) == int(orders.get("calls_registered", -2))), None)
+        if cr is None:
+            crs = [r for r in analysis.get("reports", []) if r.get("report_type") == "calls_registered"]
+            cr = max(crs, key=lambda r: int(r.get("upload_order", 0))) if crs else None
+        if cr is not None and cr.get("df") is not None and not cr["df"].empty:
+            cdf = cr["df"]
+            ev_ts, comp = _completion_timestamp_series(cdf)
+            tkc = get_ticket_col(cdf)
+            if tkc:
+                all_done = cdf.loc[comp & ev_ts.notna()].copy()
+                ctc = find_col(all_done, ["Call Type", "CallType"])
+                if ctc:
+                    all_done = all_done.loc[~all_done[ctc].map(lambda v: norm(v) in SOFT_EXCLUDE_MARKERS)]
+                all_done = all_done.drop_duplicates(subset=tkc, keep="first")
+    if all_done is not None and not all_done.empty:
+        all_done, _ = _filter_to_scope(all_done, mode, selection)
+        all_done = _keys(all_done.loc[~excluded_executive_mask(all_done)], group, blank)
+        if all_done is not None:
+            has_closures_total = True
+            for key, label, n in all_done.groupby(["__key", "__label"], sort=False).size().reset_index().itertuples(index=False):
+                r = row(key, label)
+                r["closures_total"] = (r["closures_total"] or 0) + int(n)
+
     # --- CSAT feedback
     has_csat = False
     csat = analysis.get("csat")
@@ -3029,13 +3080,15 @@ def build_group_table(analysis: Dict[str, Any], group: str = "executive") -> Dic
     for r in rows.values():
         if has_closures and r["closures"] is None:
             r["closures"] = 0
+        if has_closures_total and r["closures_total"] is None:
+            r["closures_total"] = 0
         if has_csat and r["css_n"] is None:
             r["css_n"] = 0
 
     def derive(r: Dict[str, Any]) -> None:
         n = r["css_n"]
         r["css_pct"] = (100.0 * (r["happy"] - r["nothappy"]) / n) if n else (0.0 if n == 0 else None)
-        cl = r["closures"]
+        cl = r["closures_total"]          # coverage = total feedback received / total closures over the whole period
         r["coverage"] = (100.0 * n / cl) if (cl and n is not None) else (0.0 if cl == 0 and n is not None else None)
 
     # Total Pending = the sum of the age columns (bands are exclusive, so nothing is double counted).
@@ -3048,12 +3101,13 @@ def build_group_table(analysis: Dict[str, Any], group: str = "executive") -> Dic
         derive(r)
 
     total = {"label": "Grand Total", "a": 0, "b": 0, "c": 0, "d": 0, "pending": 0,
-             "closures": 0 if has_closures else None, "css_n": 0 if has_csat else None,
+             "closures": 0 if has_closures else None, "closures_total": 0 if has_closures_total else None,
+             "css_n": 0 if has_csat else None,
              "happy": 0, "nothappy": 0}
     for r in data:
         for k in ("a", "b", "c", "d", "pending", "happy", "nothappy"):
             total[k] += r[k]
-        for k in ("closures", "css_n"):
+        for k in ("closures", "closures_total", "css_n"):
             if total[k] is not None:
                 total[k] += r[k] or 0
     derive(total)
@@ -3495,7 +3549,7 @@ def make_group_heatmap_png(analysis: Dict[str, Any], group: str = "executive", s
               f">{AGED_A} / >{AGED_B} / >{AGED_C} / >{AGED_D} Days = each call is counted once, in the band it falls in (e.g. a 6-day call is under >{AGED_C}). "
               "Total Pending = sum of the >2, >3, >4 and >7 day columns. "
               "CSS % = (Happy − Not Happy) ÷ feedback received."
-              + (" Coverage = feedback received ÷ closures." if show_coverage else "")
+              + (" Coverage = total feedback received ÷ total closures, from the start of the uploaded data to the end (not a single day)." if show_coverage else "")
               + (("  Not available: " + "; ".join(missing) + ".") if missing else ""))
     return _draw_table(f"{name}-wise pendency & performance", subtitle, headers, widths, aligns,
                        body, fills, total_row, [HEADER_FILL] * len(total_row), footer)
@@ -3699,7 +3753,7 @@ def _make_branch_summary_png_impl(analysis: Dict[str, Any], show_coverage: bool 
         "Closures leave out Courtesy Visit and Mandatory Calls. "
         "Calls with no executive and excluded executives are left out.",
         f"Colour scale per column: green = better, red = worse. >{AGED_A} / >{AGED_B} / >{AGED_C} / >{AGED_D} Days = each call is counted once, in the band it falls in (e.g. a 6-day call is under >{AGED_C}). "
-        "CSS % = (Happy − Not Happy) ÷ feedback received." + (" Coverage = feedback received ÷ closures." if show_coverage else ""),
+        "CSS % = (Happy − Not Happy) ÷ feedback received." + (" Coverage = total feedback received ÷ total closures, from the start of the uploaded data to the end (not a single day)." if show_coverage else ""),
     ]
     mc = analysis.get("movement_counts", {})
     if analysis.get("previous_pending_report"):
