@@ -391,6 +391,18 @@ st.markdown(
       }
       [data-testid="stExpander"] summary,
       [data-testid="stExpander"] summary * { color: #EAF0F5 !important; }
+      /* The heatmap grid can leave a floating cell preview (e.g. a red "15" box) on top of the calls pop-up.
+         While a dialog is open, hide that grid overlay layer and keep the dialog above everything else. */
+      body:has([data-testid="stDialog"]) #portal .gdg-clip-region,
+      body:has([data-testid="stDialog"]) #portal .gdg-style,
+      body:has([data-testid="stDialog"]) #portal [class*="gdg-"],
+      body:has(div[role="dialog"]) #portal .gdg-clip-region,
+      body:has(div[role="dialog"]) #portal .gdg-style,
+      body:has(div[role="dialog"]) #portal [class*="gdg-"] {
+        display: none !important;
+        visibility: hidden !important;
+      }
+      [data-testid="stDialog"], div[role="dialog"] { z-index: 1000050 !important; }
       @media (max-width: 760px) {
         [data-testid="stMain"] .block-container { padding-left: 1rem; padding-right: 1rem; }
         .hero { padding: 20px 16px; gap: 13px; min-height: 126px; }
