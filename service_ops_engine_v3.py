@@ -2774,6 +2774,17 @@ TEXT = "#1F2328"
 # ">3 Days" / ">4 Days" columns = MORE THAN 3 / 4 days (strictly greater), as in the IFB Pending Call Bot.
 AGED_A, AGED_B, AGED_C, AGED_D = 2, 3, 4, 7
 
+
+def _age_band(days: pd.Series) -> pd.Series:
+    """Map Days Old to exactly one column key: a (2-3], b (3-4], c (4-7], d (>7); '' when <= 2."""
+    d = pd.to_numeric(days, errors="coerce").fillna(0)
+    out = pd.Series("", index=d.index, dtype=object)
+    out[(d > AGED_A) & (d <= AGED_B)] = "a"
+    out[(d > AGED_B) & (d <= AGED_C)] = "b"
+    out[(d > AGED_C) & (d <= AGED_D)] = "c"
+    out[d > AGED_D] = "d"
+    return out
+
 EXEC_ALIASES = ["Service Executive Name", "Branch Exe Name", "Branch Executive Name", "Executive Name"]
 FRANCHISE_ALIASES = ["Franchise Name", "FrName", "Franchise"]
 
@@ -2851,18 +2862,22 @@ def build_group_table(analysis: Dict[str, Any], group: str = "executive") -> Dic
         return rows[key]
 
     # --- pending (already scoped by scope_analysis)
+    # Exclusive age bands, so a call is counted in exactly ONE column:
+    #   >2 = older than 2 up to 3 days, >3 = older than 3 up to 4, >4 = older than 4 up to 7, >7 = older than 7.
     pend = _keys(analysis["priorities"], group, blank)
-    if pend is not None:
-        days = pd.to_numeric(pend["Days Old"], errors="coerce").fillna(0).astype(int)
-        for key, label, d in zip(pend["__key"], pend["__label"], days):
-            r = row(key, label)
-            if d <= 2:                      # Total Pending counts only calls older than 2 days
-                continue
-            r["pending"] += 1
-            r["a"] += int(d > AGED_A)
-            r["b"] += int(d > AGED_B)
-            r["c"] += int(d > AGED_C)
-            r["d"] += int(d > AGED_D)
+    if pend is not None and not pend.empty:
+        days = pd.to_numeric(pend["Days Old"], errors="coerce").fillna(0)
+        band = _age_band(days)
+        pend = pend.assign(__band=band).loc[band.ne("")]
+        for key, label in pend[["__key", "__label"]].drop_duplicates("__key").itertuples(index=False):
+            row(key, label)
+        if not pend.empty:
+            counts = pend.groupby(["__key", "__band"], sort=False).size()
+            labels = pend.drop_duplicates("__key").set_index("__key")["__label"]
+            for (key, b), n in counts.items():
+                r = row(key, labels[key])
+                r[b] += int(n)
+                r["pending"] += int(n)
 
     # --- closures: bot method (Soft Closure report, latest day in file); else Calls Registered fallback
     has_closures = False
@@ -2926,7 +2941,7 @@ def build_group_table(analysis: Dict[str, Any], group: str = "executive") -> Dic
         cl = r["closures"]
         r["coverage"] = (100.0 * n / cl) if (cl and n is not None) else (0.0 if cl == 0 and n is not None else None)
 
-    # Total Pending = the sum of every age column (>2 + >3 + >4 + >7).
+    # Total Pending = the sum of the age columns (bands are exclusive, so nothing is double counted).
     for r in rows.values():
         r["pending"] = r["a"] + r["b"] + r["c"] + r["d"]
 
@@ -2957,23 +2972,24 @@ def drilldown_calls(analysis: Dict[str, Any], group: str, label: Optional[str] =
     """Full call details behind one number of the group table.
 
     label=None -> every group (Grand Total row); threshold=None -> the Total Pending cell.
-    A column cell lists calls older than its threshold; the Total Pending cell lists calls older than the
-    first threshold with 'Counted in columns' = how many age columns each call is counted in
-    (so that column adds up to Total Pending).
+    A column cell lists only the calls in that exclusive band (e.g. '>3' = older than 3 up to 4 days;
+    a 6-day call belongs to '>4'). Total Pending lists every call older than 2 days, so it always
+    equals the sum of the columns.
     """
     blank = "Not assigned" if group == "executive" else "Unspecified"
-    keyed = _keys(analysis["priorities"], group, blank)
+    pr = analysis["priorities"]
+    keyed = _keys(pr, group, blank)
     if keyed is None or keyed.empty:
         return pd.DataFrame()
     days = pd.to_numeric(keyed["Days Old"], errors="coerce").fillna(0)
-    keyed = keyed.assign(__days=days)
+    band = _age_band(days)
+    mask = band.ne("")
+    if threshold is not None:
+        key = next((k for k, t in AGE_THRESHOLDS if t == threshold), None)
+        mask &= band.eq(key)
     if label is not None:
-        keyed = keyed.loc[keyed["__label"] == label]
-    cut = AGED_A if threshold is None else threshold
-    out = keyed.loc[keyed["__days"] > cut].copy()
-    if threshold is None:
-        out["Counted in columns"] = sum((out["__days"] > t).astype(int) for _, t in AGE_THRESHOLDS)
-    out = out.sort_values("__days", ascending=False, kind="stable")
+        mask &= keyed["__label"].eq(label)
+    out = keyed.loc[mask].assign(__days=days[mask]).sort_values("__days", ascending=False, kind="stable")
     out = out.drop(columns=[c for c in out.columns if str(c).startswith("__")])
     return out.reset_index(drop=True)
 
@@ -3192,7 +3208,7 @@ def make_group_heatmap_png(analysis: Dict[str, Any], group: str = "executive", s
     scope = analysis.get("scope_label", "Hyderabad Branch")
     subtitle = f"{scope}  |  Pending as of {snap:%d %b %Y, %I:%M %p}"
     footer = ("Colour scale per column: green = better, red = worse. "
-              f">{AGED_A} / >{AGED_B} / >{AGED_C} / >{AGED_D} Days = more than that many days old. "
+              f">{AGED_A} / >{AGED_B} / >{AGED_C} / >{AGED_D} Days = each call is counted once, in the band it falls in (e.g. a 6-day call is under >{AGED_C}). "
               "Total Pending = sum of the >2, >3, >4 and >7 day columns. "
               "CSS % = (Happy − Not Happy) ÷ feedback received."
               + (" Coverage = feedback received ÷ closures." if show_coverage else "")
@@ -3385,7 +3401,7 @@ def make_branch_summary_png(analysis: Dict[str, Any], show_coverage: bool = Fals
         f"soft-closure / cancellation-request verification ({int(dq.get('cancellation_request_tickets_excluded', 0)):,}) and soft-closed tickets ({int(dq.get('soft_closed_tickets_excluded', 0)):,}). "
         "Closures leave out Courtesy Visit and Mandatory Calls. "
         "Calls with no executive and excluded executives are left out.",
-        f"Colour scale per column: green = better, red = worse. >{AGED_A} / >{AGED_B} / >{AGED_C} / >{AGED_D} Days = more than that many days old. "
+        f"Colour scale per column: green = better, red = worse. >{AGED_A} / >{AGED_B} / >{AGED_C} / >{AGED_D} Days = each call is counted once, in the band it falls in (e.g. a 6-day call is under >{AGED_C}). "
         "CSS % = (Happy − Not Happy) ÷ feedback received." + (" Coverage = feedback received ÷ closures." if show_coverage else ""),
     ]
     mc = analysis.get("movement_counts", {})

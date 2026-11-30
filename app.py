@@ -663,13 +663,14 @@ def render_interactive_heatmap(va: dict, group: str, view_key: str, name_suffix:
 
     widths = [2.6] + [1] * len(spec)
     # Keep the column headings pinned just under Streamlit's top bar while you scroll the table.
+    cell_styles: dict[tuple[str, int], list[str]] = {}
     css: list[str] = [
         'div[data-testid="stLayoutWrapper"]:has(.hm-head), div[data-testid="stHorizontalBlock"]:has(.hm-head)'
         '{position:sticky;top:3.75rem;z-index:99;background:#151F29;padding:6px 0 4px 0;'
         'box-shadow:0 6px 8px -6px rgba(0,0,0,.6);}'
     ]
-    st.caption("Click any call count to open all the details of those calls. Total Pending adds the four age "
-               "columns, so one call can be counted in several columns.")
+    st.caption("Click any call count to open the calls behind it. Each call is counted once, in the age band "
+               "it falls in (>2 = 2-3 days, >3 = 3-4 days, >4 = 4-7 days, >7 = over 7 days).")
     for n_, (col, head) in enumerate(zip(st.columns(widths), [name] + [h for _, h, _, _, _ in spec])):
         marker = '<span class="hm-head"></span>' if n_ == 0 else ""
         col.markdown(marker + cell_html(head, HEADER_FILL, bold=True), unsafe_allow_html=True)
@@ -687,18 +688,30 @@ def render_interactive_heatmap(va: dict, group: str, view_key: str, name_suffix:
                 cols[j + 1].markdown(cell_html(fmt(value), fill, bold=is_total), unsafe_allow_html=True)
                 continue
             key = f"hm_{view_key}_{name_suffix}_{group}_{i}_{k}".replace(" ", "_")
-            css.append(f".st-key-{key} button{{background:{fill or '#FFFFFF'} !important;border:1px solid #C4C9D0 !important;"
-                       f"min-height:40px;border-radius:4px !important;}}"
-                       f".st-key-{key} button p{{color:#1F2328 !important;-webkit-text-fill-color:#1F2328 !important;"
-                       f"font-weight:{700 if is_total else 400} !important;}}"
-                       f".st-key-{key} button:hover{{filter:brightness(.92);border-color:#D6424E !important;}}")
+            cell_styles.setdefault((fill or "#FFFFFF", 700 if is_total else 400), []).append(f".st-key-{key}")
             if cols[j + 1].button(f"{int(value):,}", key=key, use_container_width=True):
-                calls = drilldown_calls(va, group, None if is_total else r["label"], threshold)
-                what = "Total Pending" if threshold is None else f"older than {threshold} days"
+                dd_cache = st.session_state.setdefault("_drill_cache", {})
+                dd_key = (gt_key, None if is_total else r["label"], threshold)
+                if dd_key not in dd_cache:
+                    dd_cache[dd_key] = drilldown_calls(va, group, None if is_total else r["label"], threshold)
+                    while len(dd_cache) > 60:
+                        dd_cache.pop(next(iter(dd_cache)))
+                calls = dd_cache[dd_key]
+                nxt = {t: n for (_, t), (_, n) in zip(AGE_THRESHOLDS, AGE_THRESHOLDS[1:])}
+                what = ("Total Pending" if threshold is None else
+                        f"older than {threshold} days" + (f" up to {nxt[threshold]}" if threshold in nxt else ""))
                 _show_calls_popup(f"{r['label']} · {what}", calls, group, key)
-    if css:
-        st.markdown("<style>" + "".join(css) + "</style>", unsafe_allow_html=True)
-    st.caption("Colour scale per column: green = better, red = worse. Total Pending = sum of the age columns.")
+    for (fill_c, weight), sels in cell_styles.items():
+        btn = ",".join(f"{x} button" for x in sels)
+        txt = ",".join(f"{x} button p" for x in sels)
+        hov = ",".join(f"{x} button:hover" for x in sels)
+        css.append(f"{btn}{{background:{fill_c} !important;border:1px solid #C4C9D0 !important;"
+                   f"min-height:40px;border-radius:4px !important;}}"
+                   f"{txt}{{color:#1F2328 !important;-webkit-text-fill-color:#1F2328 !important;"
+                   f"font-weight:{weight} !important;}}"
+                   f"{hov}{{filter:brightness(.92);border-color:#D6424E !important;}}")
+    st.markdown("<style>" + "".join(css) + "</style>", unsafe_allow_html=True)
+    st.caption("Colour scale per column: green = better, red = worse. Total Pending = sum of the age columns (no call is counted twice).")
 
 
 # A click on a number only re-runs this table (not the whole page), which keeps it fast.
