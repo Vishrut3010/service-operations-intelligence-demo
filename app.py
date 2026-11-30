@@ -788,8 +788,24 @@ def render_top20_table(va: dict) -> None:
                     pass
             vals.append(text)
         table[label] = vals
-    st.caption("20 oldest pending calls, ordered by call age (oldest first).")
-    st.dataframe(table, hide_index=True, use_container_width=True, height=min(40 + 35 * len(table), 760))
+    # Heatmap colouring (same scale as the other heatmaps): older calls and bigger shares are redder.
+    heat = {}
+    for src, label in [c for c in cols if c[0] in data.columns]:
+        if src == "Days Old" or src.endswith("% of Top 20"):
+            nums = pd.to_numeric(data[src], errors="coerce")
+            heat[label] = _colour_column([None if pd.isna(v) else float(v) for v in nums], False)
+    styles = []
+    for i in range(len(table)):
+        row = []
+        for label in table.columns:
+            fill = (heat.get(label) or [None] * len(table))[i]
+            centred = label in {"No.", "Ticket No", "Days Old"} or label.endswith("% of Top 20")
+            row.append(f"background-color:{fill or '#FFFFFF'};color:#1F2328;"
+                       f"text-align:{'center' if centred else 'left'};font-weight:{700 if label == 'No.' else 400}")
+        styles.append(row)
+    styler = table.style.apply(lambda _d: pd.DataFrame(styles, index=table.index, columns=table.columns), axis=None)
+    st.caption("20 oldest pending calls, ordered by call age (oldest first). Colour scale: green = newer, red = older.")
+    st.dataframe(styler, hide_index=True, use_container_width=True, height=min(40 + 35 * len(table), 760))
 
 
 def render_outputs(view_analysis: dict, view_key: str, name_suffix: str = "") -> None:
