@@ -174,7 +174,7 @@ def find_problems(va: Dict[str, Any], branch_va: Optional[Dict[str, Any]] = None
         out["franchises"] = fr_df.rename(columns={
             "Pending": f"Pending (>{PENDING_MIN_AGE} days)",
             "Closures (latest day)": f"Closures of >{PENDING_MIN_AGE}-day calls (latest day)",
-            "Pending ÷ a day's closures": f"Pending ÷ closures (both >{PENDING_MIN_AGE} days)"})
+            "Pending ÷ a day's closures": "Days to clear backlog"})
 
     if one_franchise:
         r0 = fr_df.iloc[0]
@@ -273,6 +273,8 @@ def find_problems(va: Dict[str, Any], branch_va: Optional[Dict[str, Any]] = None
     else:
         out["notes"].append("'Calls done today (all ages)' counts every completion, including calls aged 0-2 days, and is the figure "
                             "the 6-call daily target applies to; 0 means none was recorded.")
+    out["notes"].append("Days to clear backlog = pending calls older than 2 days ÷ calls older than 2 days closed on the latest day. "
+                        "It is how long the backlog would take to clear at that one day's pace; blank when none were closed.")
     out["notes"].append(f"Pending counts only calls older than {PENDING_MIN_AGE} days (as in the heatmap), so closures are counted "
                         f"the same way: only calls that were older than {PENDING_MIN_AGE} days when closed.")
 
