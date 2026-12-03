@@ -489,17 +489,26 @@ def cached_parse_reports(fingerprint: str, _files):
     """Parse each uploaded file once. Keyed by a short fingerprint (the file bytes are never re-hashed or
     copied on a rerun), and the same objects are handed back instantly."""
     file_items = tuple((f.name, f.getvalue()) for f in _files)
-    reports: list[dict] = []
-    errors: list[str] = []
-    for idx, (filename, raw) in enumerate(file_items):
+
+    def _one(args):
+        idx, (filename, raw) = args
         try:
             if filename.lower().endswith(".csv"):
-                parsed = read_csv_report(filename, raw, idx)
-            else:
-                parsed = parse_report(filename, raw, idx)
-            reports.append(parsed)
+                return idx, read_csv_report(filename, raw, idx), None
+            return idx, parse_report(filename, raw, idx), None
         except Exception as exc:
-            errors.append(f"{filename}: {type(exc).__name__}: {exc}")
+            return idx, None, f"{filename}: {type(exc).__name__}: {exc}"
+
+    from concurrent.futures import ThreadPoolExecutor
+    jobs = list(enumerate(file_items))
+    workers = max(1, min(len(jobs), (os.cpu_count() or 2), 8))
+    if workers > 1:
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            results = list(pool.map(_one, jobs))
+    else:
+        results = [_one(j) for j in jobs]
+    reports = [r for _, r, e in results if r is not None]
+    errors = [e for _, r, e in results if e is not None]
     return reports, errors
 
 

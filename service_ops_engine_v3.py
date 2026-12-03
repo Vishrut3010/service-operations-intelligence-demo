@@ -150,6 +150,188 @@ def _dedupe_excel_headers(raw_headers: Sequence[Any]) -> List[str]:
     return names
 
 
+
+_BUILTIN_DATE_FMT_IDS = set(range(14, 23)) | {27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 45, 46, 47, 50, 51, 52, 53, 54, 55, 56, 57, 58}
+
+
+def _is_date_format(code: str) -> bool:
+    code = re.sub(r'"[^"]*"|\\.|\[[^\]]*\]|_.|\*.', "", code or "")
+    return bool(re.search(r"[dmyhs]", code, flags=re.I))
+
+
+def _col_index(ref: str) -> int:
+    n = 0
+    for ch in ref:
+        if ch.isalpha():
+            n = n * 26 + (ord(ch.upper()) - 64)
+        else:
+            break
+    return n - 1
+
+
+def _read_xlsx_direct(file_bytes: bytes) -> pd.DataFrame:
+    """Parse the first worksheet straight from the XLSX XML (no per-cell objects)."""
+    import zipfile
+    from lxml import etree
+    zf = zipfile.ZipFile(io.BytesIO(file_bytes))
+    names = set(zf.namelist())
+    ns = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
+    rns = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
+
+    # locate first sheet
+    sheet_path = None
+    try:
+        wbx = etree.fromstring(zf.read("xl/workbook.xml"))
+        first = wbx.find(f"{ns}sheets")[0]
+        rid = first.get(f"{rns}id")
+        rels = etree.fromstring(zf.read("xl/_rels/workbook.xml.rels"))
+        for rel in rels:
+            if rel.get("Id") == rid:
+                tgt = rel.get("Target")
+                sheet_path = tgt.lstrip("/") if tgt.startswith("/") else "xl/" + tgt
+                break
+    except Exception:
+        sheet_path = None
+    if not sheet_path or sheet_path not in names:
+        sheet_path = "xl/worksheets/sheet1.xml"
+    if sheet_path not in names:
+        raise ValueError("worksheet not found")
+
+    shared: List[str] = []
+    if "xl/sharedStrings.xml" in names:
+        for _, si in etree.iterparse(io.BytesIO(zf.read("xl/sharedStrings.xml")), tag=f"{ns}si"):
+            t = si.find(f"{ns}t")
+            if t is not None and len(si) == 1:
+                shared.append(t.text or "")
+            else:
+                shared.append("".join(x.text or "" for x in si.iter(f"{ns}t")))
+            si.clear()
+
+    date_styles: set = set()
+    if "xl/styles.xml" in names:
+        st_root = etree.fromstring(zf.read("xl/styles.xml"))
+        custom = {}
+        nf = st_root.find(f"{ns}numFmts")
+        if nf is not None:
+            for f in nf:
+                custom[int(f.get("numFmtId"))] = f.get("formatCode", "")
+        xfs = st_root.find(f"{ns}cellXfs")
+        if xfs is not None:
+            for i, xf in enumerate(xfs):
+                fid = int(xf.get("numFmtId", 0))
+                if fid in custom:
+                    if _is_date_format(custom[fid]):
+                        date_styles.add(str(i))
+                elif fid in _BUILTIN_DATE_FMT_IDS:
+                    date_styles.add(str(i))
+
+    from xml.sax.saxutils import unescape as _unesc
+    epoch = datetime(1899, 12, 30)
+    xml = zf.read(sheet_path).decode("utf-8")
+    cell_re = re.compile(r"<c\b([^>]*?)(?:/>|>(.*?)</c>)", re.S)
+    attr_re = re.compile(r'(\w+)="([^"]*)"')
+    v_re = re.compile(r"<v>(.*?)</v>", re.S)
+    t_re = re.compile(r"<t[^>]*>(.*?)</t>", re.S)
+    ref_re = re.compile(r"([A-Za-z]+)(\d+)")
+    col_cache: Dict[str, int] = {}
+    cells: Dict[Tuple[int, int], Any] = {}
+    max_r = max_c = -1
+    seq_r, seq_c = 0, -1
+    for m in cell_re.finditer(xml):
+        attrs = dict(attr_re.findall(m.group(1)))
+        body = m.group(2)
+        ref = attrs.get("r")
+        if ref:
+            rm = ref_re.match(ref)
+            letters = rm.group(1)
+            ci = col_cache.get(letters)
+            if ci is None:
+                ci = col_cache[letters] = _col_index(letters)
+            ri = int(rm.group(2)) - 1
+        else:
+            ri, ci = seq_r, seq_c + 1
+        seq_r, seq_c = ri, ci
+        if not body:
+            continue
+        t = attrs.get("t")
+        val: Any = None
+        if t == "inlineStr":
+            val = _unesc("".join(t_re.findall(body)))
+        else:
+            vm = v_re.search(body)
+            if vm is None:
+                continue
+            txt = vm.group(1)
+            if t == "s":
+                val = shared[int(txt)]
+            elif t in ("str", "e"):
+                val = _unesc(txt)
+            elif t == "b":
+                val = txt == "1"
+            elif t == "d":
+                val = pd.Timestamp(txt).to_pydatetime()
+            else:
+                num = float(txt)
+                if attrs.get("s") in date_styles:
+                    try:
+                        val = epoch + timedelta(seconds=round(num * 86400.0, 3))
+                    except OverflowError:
+                        val = num
+                elif "." not in txt and "E" not in txt and "e" not in txt:
+                    val = int(txt)
+                elif num.is_integer():
+                    val = int(num)
+                else:
+                    val = num
+        cells[(ri, ci)] = val
+        if ri > max_r:
+            max_r = ri
+        if ci > max_c:
+            max_c = ci
+    if max_r < 0:
+        return pd.DataFrame(dtype=object)
+    grid = [[None] * (max_c + 1) for _ in range(max_r + 1)]
+    for (ri, ci), val in cells.items():
+        grid[ri][ci] = val
+    return pd.DataFrame(grid, dtype=object)
+
+
+def _read_first_sheet_fast(file_bytes: bytes) -> pd.DataFrame:
+    """Read the first worksheet as an object DataFrame (header=None) as fast as possible.
+
+    Order: python-calamine (Rust) -> direct XLSX XML reader -> openpyxl read-only -> pandas default
+    (the last also handles legacy .xls).
+    """
+    is_xlsx = file_bytes[:2] == b"PK"
+    try:
+        import python_calamine  # noqa: F401
+        return pd.read_excel(io.BytesIO(file_bytes), sheet_name=0, header=None, dtype=object, engine="calamine")
+    except ImportError:
+        pass
+    except Exception:
+        pass
+    if is_xlsx:
+        try:
+            return _read_xlsx_direct(file_bytes)
+        except Exception:
+            pass
+        try:
+            import openpyxl
+            wb = openpyxl.load_workbook(io.BytesIO(file_bytes), read_only=True, data_only=True)
+            try:
+                rows = [list(r) for r in wb.worksheets[0].iter_rows(values_only=True)]
+            finally:
+                wb.close()
+            if rows:
+                width = max(len(r) for r in rows)
+                for r in rows:
+                    r.extend([None] * (width - len(r)))
+                return pd.DataFrame(rows, dtype=object)
+        except Exception:
+            pass
+    return pd.read_excel(io.BytesIO(file_bytes), sheet_name=0, header=None, dtype=object)
+
+
 def parse_report(filename: str, file_bytes: bytes, upload_order: int = 0) -> Dict[str, Any]:
     """Read one Excel workbook once, detect its header and classify the report.
 
@@ -157,7 +339,7 @@ def parse_report(filename: str, file_bytes: bytes, upload_order: int = 0) -> Dic
     once for the actual data). Reading the first sheet once reduces upload latency,
     especially for the 6k-row CSAT exports, without changing the parsed cell values.
     """
-    sheet = pd.read_excel(io.BytesIO(file_bytes), sheet_name=0, header=None, dtype=object)
+    sheet = _read_first_sheet_fast(file_bytes)
     preview = sheet.iloc[:15].copy()
     header_idx = _detect_header(preview)
     if header_idx is None:
