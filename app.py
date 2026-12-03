@@ -948,6 +948,12 @@ if uploaded:
         fp_memo[quick_key] = digest.hexdigest()
     upload_fingerprint = fp_memo[quick_key]
     st.session_state["_upload_fingerprint"] = upload_fingerprint
+    # Remember when this set of files was uploaded (IST); it stays fixed across reruns/clicks.
+    from zoneinfo import ZoneInfo as _ZI
+    _up_times = st.session_state.setdefault("_upload_times", {})
+    if upload_fingerprint not in _up_times:
+        _up_times.clear()
+        _up_times[upload_fingerprint] = pd.Timestamp.now(tz=_ZI("Asia/Kolkata"))
 
     with st.spinner("Reading files…"):
         reports, errors = cached_parse_reports(upload_fingerprint, uploaded)
@@ -986,18 +992,15 @@ if uploaded:
                 st.write(f"- {issue}")
 
 def _render_reference_heading(slot, base_analysis) -> None:
-    """Heading under the title: when the data was referenced (time · date · weekday).
-    With a report loaded it shows that report's reference time; before any upload it shows today's date/time (IST)."""
+    """Heading under the title: time · date · weekday the reports were uploaded (IST).
+    Before any upload it shows the current time instead."""
     from zoneinfo import ZoneInfo
-    if base_analysis is not None:
-        rep = base_analysis["current_pending_report"]
-        dt = pd.Timestamp(rep["snapshot_dt"])
-        label = "REFERENCED AT"
-        time_txt = f"{dt:%I:%M %p}".lstrip("0") if has_reliable_export_timestamp(rep) else "time not in file"
+    up = st.session_state.get("_upload_times", {}).get(upload_fingerprint) if base_analysis is not None else None
+    if up is not None:
+        dt, label = up, "UPLOADED AT"
     else:
-        dt = pd.Timestamp.now(tz=ZoneInfo("Asia/Kolkata"))
-        label = "TODAY · NO REPORT UPLOADED YET"
-        time_txt = f"{dt:%I:%M %p}".lstrip("0")
+        dt, label = pd.Timestamp.now(tz=ZoneInfo("Asia/Kolkata")), "TODAY · NO REPORT UPLOADED YET"
+    time_txt = f"{dt:%I:%M %p}".lstrip("0")
     slot.markdown(
         f"""
         <div style="margin:2px 0 18px 0;padding:14px 20px;border-radius:14px;
