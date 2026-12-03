@@ -983,6 +983,24 @@ if uploaded:
             for issue in errors:
                 st.write(f"- {issue}")
 
+if base_analysis is not None:
+    # Top heading: when the data in the selected Pending Calls report was referenced (time, date and weekday).
+    _ref_dt = pd.Timestamp(base_analysis["current_pending_report"]["snapshot_dt"])
+    _ref_exact = has_reliable_export_timestamp(base_analysis["current_pending_report"])
+    _ref_time = f"{_ref_dt:%I:%M %p}".lstrip("0") if _ref_exact else "time not in file"
+    st.markdown(
+        f"""
+        <div style="margin:4px 0 14px 0;padding:14px 18px;border-radius:14px;
+                    background:rgba(255,255,255,.05);border:1px solid rgba(255,255,255,.10);">
+          <div style="color:#FF737B;font-size:10px;font-weight:800;letter-spacing:.16em;">REFERENCED AT</div>
+          <div style="color:#F4F7FA;font-size:clamp(20px,3vw,27px);font-weight:800;line-height:1.2;margin-top:4px;">
+            {_ref_time} &nbsp;·&nbsp; {_ref_dt:%d %b %Y} &nbsp;·&nbsp; {_ref_dt:%A}
+          </div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
 view_choice = st.radio(
     "Report view",
     ["Branch-wise", "Franchise-wise", "Executive-wise"],
