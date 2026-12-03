@@ -601,6 +601,7 @@ REPORT_LABELS = {
     "management": "Management Summary",
     "priority": "Oldest Pending Calls",
     "sa": "SA Productivity",
+    "closure": "Closure Progress",
 }
 
 
@@ -624,6 +625,9 @@ def _build_report_png_inner(key: str, va: dict, show_coverage: bool) -> bytes:
         return make_top_pending_heatmap_png(va)
     if key == "sa":
         return make_sa_productivity_png(va)
+    if key == "closure":
+        from closure_progress import make_closure_progress_png
+        return make_closure_progress_png(va)
     return make_group_heatmap_png(va, key, show_coverage=show_coverage)
 
 
@@ -830,6 +834,7 @@ def render_outputs(view_analysis: dict, view_key: str, name_suffix: str = "") ->
         options.insert(1 if "executive" in options else 0, "franchise")
     if mode == "franchise":
         options.append("sa")          # SA productivity lives only under the Franchise view
+    options.append("closure")         # Closure Progress vs the day's reference report (every tab)
 
     st.markdown(
         '<div class="ready-line"><span class="ready-dot"></span> Pick a report - it is drawn on demand (under a second)</div>',

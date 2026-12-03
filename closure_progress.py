@@ -290,6 +290,75 @@ def to_excel(res: Dict[str, Any]) -> bytes:
     return buf.getvalue()
 
 
+# --------------------------------------------------------------------------- report image (for the report picker)
+def _fmt_signed(n: int) -> str:
+    return "0" if int(n) == 0 else f"{int(n):+,}"
+
+
+def _fmt_pct(v: Optional[float]) -> str:
+    return "–" if v is None or pd.isna(v) else f"{v:.0f}%"
+
+
+def _message_png(title: str, subtitle: str, message: str) -> bytes:
+    return E._draw_table(title, subtitle, ["Closure progress"], [9.0], ["left"], [[message]], [[None]],
+                         None, None, "", row_h=0.5, font=11)
+
+
+def make_closure_progress_png(analysis: Dict[str, Any]) -> bytes:
+    """Closure-progress report image, same table style as the other reports. `analysis` is the (scoped) view
+    analysis the app already passes to every report builder."""
+    mode = analysis.get("scope_mode", "branch")
+    selection = analysis.get("scope_selection", "")
+    scope = analysis.get("scope_label", "Ahmedabad Branch")
+    cur = analysis["current_pending_report"]
+    title = "Closure progress vs reference report"
+
+    info = resolve_baseline(analysis)
+    if info["status"] != "ready":
+        saved = load_saved_baseline(info["day"])
+        ref = (f"Reference: {saved.get('filename', '')} · {pd.Timestamp(saved['snapshot_dt']):%d %b %Y, %I:%M %p}"
+               if saved else "")
+        return _message_png(title, f"{scope}  |  {ref}" if ref else scope, info["message"])
+
+    res = compute_closure_progress(analysis, info["baseline"], mode, selection)
+    # Rows: the level below the current view (branch -> franchises, franchise -> executives, executive -> franchises).
+    if mode == "franchise":
+        table, name = res["by_executive"], "Executive"
+    else:
+        table, name = res["by_franchise"], "Franchise"
+    aged_b, aged_c = f"Aged >{AGED}d at reference", f"Aged >{AGED}d cleared"
+    headers = [name, "At reference", "Cleared", "Closure %", "Still pending", "New", "Now", "Net change", aged_b, aged_c]
+    widths = [2.7, 1.2, 1.1, 1.1, 1.3, 0.9, 0.9, 1.2, 1.7, 1.6]
+    aligns = ["center"] * len(headers)
+    body, fills = [], []
+    cp_vals = [None if pd.isna(v) else float(v) for v in table["Closure %"]] if not table.empty else []
+    cp_fill = E._colour_column(cp_vals, True) if cp_vals else []
+    for i, r in enumerate(table.itertuples(index=False)):
+        d = dict(zip(table.columns, r))
+        body.append([str(d[name]), f"{int(d['Baseline']):,}", f"{int(d['Cleared']):,}", _fmt_pct(d["Closure %"]),
+                     f"{int(d['Still pending']):,}", f"{int(d['New since baseline']):,}", f"{int(d['Now']):,}",
+                     _fmt_signed(d['Net change']), f"{int(d[aged_b.replace('at reference', 'at baseline')]):,}",
+                     f"{int(d[aged_c]):,}"])
+        row_fill: List[Optional[str]] = [None] * len(headers)
+        row_fill[3] = cp_fill[i] if i < len(cp_fill) else None
+        fills.append(row_fill)
+    if not body:
+        body, fills = [["No calls at the reference for this selection"] + [""] * (len(headers) - 1)], [[None] * len(headers)]
+    total = [("Total" if mode != "branch" else "Branch total"), f"{res['base_total']:,}", f"{res['cleared']:,}",
+             _fmt_pct(res["closure_pct"]), f"{res['still']:,}", f"{res['new']:,}", f"{res['cur_total']:,}",
+             _fmt_signed(res['net_change']), f"{res['aged_base']:,}", f"{res['aged_cleared']:,}"]
+    ref_ts, cur_ts = res["baseline_ts"], res["current_ts"]
+    subtitle = (f"{scope}  |  Reference: {res['baseline_name'] or 'saved report'} · {ref_ts:%d %b %Y, %I:%M %p}"
+                f"  |  Latest: {res['current_name']} · {cur_ts:%d %b %Y, %I:%M %p}")
+    footer = (f"Reference = first Pending Calls report of the day. Cleared = reference calls no longer in the active queue "
+              f"({res['cleared_soft']:,} confirmed soft-closed, {res['cleared_excluded']:,} excluded from queue, "
+              f"{res['cleared_absent']:,} no longer in the pending report). Closure % = Cleared ÷ At reference. "
+              f"New = calls not in the reference. Aged = older than {AGED} days at the reference. "
+              "A call missing from a later report is not proof of closure.")
+    return E._draw_table(title, subtitle, headers, widths, aligns, body, fills, total,
+                         [E.HEADER_FILL] * len(headers), footer)
+
+
 # --------------------------------------------------------------------------- Streamlit section
 def _rerun(st) -> None:
     (getattr(st, "rerun", None) or getattr(st, "experimental_rerun"))()
@@ -372,6 +441,25 @@ def render_closure_progress(st, base_analysis: Dict[str, Any], scope_mode: str =
     _reset_controls(st, base_analysis, info["day"], key="cp_b")
 
 
+def parse_reference_file(name: str, raw: bytes, reports: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """Read an uploaded Excel/CSV and return it as a Pending Calls report dict (same shape the app uses)."""
+    if name.lower().endswith(".csv"):
+        df = pd.read_csv(io.BytesIO(raw), dtype=object)
+        kind = E._classify(df)
+        ts = E._filename_timestamp(name)
+        rep = {"filename": name, "bytes": len(raw), "report_type": kind, "df": df, "header_row_excel": 1,
+               "metadata": "CSV report (date range not embedded)", "period_start": None, "period_end": None,
+               "snapshot_dt": ts if ts is not None else pd.Timestamp.now().floor("min"),
+               "snapshot_source": "timestamp in filename" if ts is not None else "upload time fallback",
+               "upload_order": 0, "rows": len(df)}
+    else:
+        rep = E.parse_report(name, raw, 0)
+    if rep["report_type"] != "pending_calls":
+        raise ValueError(f"this looks like a {str(rep['report_type']).replace('_', ' ')} report; "
+                         "the reference must be a Pending Calls report")
+    return rep
+
+
 def _reset_controls(st, base_analysis: Dict[str, Any], day: str, key: str) -> None:
     with st.expander("Reference settings"):
         saved = load_saved_baseline(day)
@@ -380,6 +468,34 @@ def _reset_controls(st, base_analysis: Dict[str, Any], day: str, key: str) -> No
                      f"{pd.Timestamp(saved['snapshot_dt']):%H:%M} · {len(saved['tickets']):,} calls")
         else:
             st.write(f"No reference saved for {pd.Timestamp(day):%d %b %Y} yet.")
+        st.markdown("**Choose a different reference report**")
+        up = st.file_uploader("Pending Calls report (Excel or CSV) to use as the reference",
+                              type=["xlsx", "xls", "csv"], key=f"{key}_ref_upload")
+        if up is not None:
+            try:
+                ref_rep = parse_reference_file(up.name, up.getvalue(), base_analysis["reports"])
+            except Exception as exc:
+                st.error(f"Could not use {up.name}: {exc}")
+            else:
+                ts = pd.Timestamp(ref_rep["snapshot_dt"])
+                st.caption(f"Read {ref_rep['rows']:,} rows from {up.name}. Check the date and time below; "
+                           "they decide which later reports it can be compared with.")
+                tag = f"{key}_{up.name}_{up.size}"
+                d_in = st.date_input("Reference date", value=ts.date(), key=f"{tag}_d")
+                t_in = st.time_input("Reference time", value=ts.time().replace(second=0, microsecond=0), key=f"{tag}_t")
+                new_ts = pd.Timestamp.combine(d_in, t_in)
+                latest_ts = pd.Timestamp(base_analysis["current_pending_report"]["snapshot_dt"])
+                if new_ts >= latest_ts:
+                    st.warning(f"This reference ({new_ts:%d %b %Y %H:%M}) is not earlier than the latest report "
+                               f"({latest_ts:%d %b %Y %H:%M}), so no comparison can be shown with it.")
+                if st.button(f"Set as reference for {pd.Timestamp(day):%d %b %Y}", key=f"{tag}_set", type="primary"):
+                    ref_rep["snapshot_dt"] = new_ts
+                    fmap, _ = _state_map(ref_rep, base_analysis["reports"])
+                    basis = ref_rep.get("snapshot_source", "") if new_ts == ts else "set by user"
+                    if save_baseline(day, up.name, new_ts, str(basis), fmap):
+                        _rerun(st)
+                    else:
+                        st.error("Could not save the reference to disk.")
         a, b = st.columns(2)
         if a.button("Reset today's reference", key=f"{key}_reset",
                     help="Forget this day's reference. The first uploaded report of the day becomes the new one."):
