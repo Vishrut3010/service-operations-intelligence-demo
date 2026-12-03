@@ -948,12 +948,6 @@ if uploaded:
         fp_memo[quick_key] = digest.hexdigest()
     upload_fingerprint = fp_memo[quick_key]
     st.session_state["_upload_fingerprint"] = upload_fingerprint
-    # Remember when this set of files was uploaded (IST); it stays fixed across reruns/clicks.
-    from zoneinfo import ZoneInfo as _ZI
-    _up_times = st.session_state.setdefault("_upload_times", {})
-    if upload_fingerprint not in _up_times:
-        _up_times.clear()
-        _up_times[upload_fingerprint] = pd.Timestamp.now(tz=_ZI("Asia/Kolkata"))
 
     with st.spinner("Reading files…"):
         reports, errors = cached_parse_reports(upload_fingerprint, uploaded)
@@ -991,24 +985,34 @@ if uploaded:
             for issue in errors:
                 st.write(f"- {issue}")
 
+def _fmt_stamp(dt) -> str:
+    return f"{dt:%I:%M %p}".lstrip("0") + f" \u00a0·\u00a0 {dt:%d %b %Y} \u00a0·\u00a0 {dt:%A}"
+
+
 def _render_reference_heading(slot, base_analysis) -> None:
-    """Heading under the title: time · date · weekday the reports were uploaded (IST).
-    Before any upload it shows the current time instead."""
+    """Heading under the title (IST): when the reference (the day's baseline report) was uploaded."""
     from zoneinfo import ZoneInfo
-    up = st.session_state.get("_upload_times", {}).get(upload_fingerprint) if base_analysis is not None else None
-    if up is not None:
-        dt, label = up, "UPLOADED AT"
-    else:
-        dt, label = pd.Timestamp.now(tz=ZoneInfo("Asia/Kolkata")), "TODAY · NO REPORT UPLOADED YET"
-    time_txt = f"{dt:%I:%M %p}".lstrip("0")
+    ist = ZoneInfo("Asia/Kolkata")
+    ref_txt = "No reference saved yet"
+    try:
+        import closure_progress as _cp
+        if base_analysis is not None:
+            day = _cp._report_day(base_analysis["current_pending_report"])
+        else:
+            day = pd.Timestamp.now(tz=ist).date().isoformat()
+        saved = _cp.load_saved_baseline(day)
+        if saved and saved.get("saved_at"):
+            ts = pd.Timestamp(saved["saved_at"])
+            ts = ts.tz_convert(ist) if ts.tzinfo is not None else ts
+            ref_txt = f"{ts:%I:%M %p}".lstrip("0") + f" \u00a0·\u00a0 {ts:%d %b %Y} \u00a0·\u00a0 {ts:%A}"
+    except Exception:
+        pass
     slot.markdown(
         f"""
         <div style="margin:2px 0 18px 0;padding:14px 20px;border-radius:14px;
                     background:rgba(255,255,255,.05);border:1px solid rgba(255,255,255,.10);">
-          <div style="color:#FF737B;font-size:10px;font-weight:800;letter-spacing:.16em;">{label}</div>
-          <div style="color:#F4F7FA;font-size:clamp(20px,3vw,27px);font-weight:800;line-height:1.2;margin-top:4px;">
-            {time_txt} &nbsp;·&nbsp; {dt:%d %b %Y} &nbsp;·&nbsp; {dt:%A}
-          </div>
+          <div style="color:#FF737B;font-size:10px;font-weight:800;letter-spacing:.16em;">REFERENCE UPLOADED AT</div>
+          <div style="color:#F4F7FA;font-size:clamp(20px,3vw,27px);font-weight:800;line-height:1.2;margin-top:4px;">{ref_txt}</div>
         </div>
         """,
         unsafe_allow_html=True,
@@ -1138,6 +1142,9 @@ if base_analysis is not None:
         st.caption(f"Closure progress is unavailable ({type(_cp_exc).__name__}: {_cp_exc}).")
         with st.expander("Closure progress error details"):
             st.code(_tb.format_exc())
+
+# Refresh the top heading now that the reference (saved by the add-on above) is known.
+_render_reference_heading(ref_slot, base_analysis)
 
 _tm = st.session_state.get("_timings")
 if _tm:
