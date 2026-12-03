@@ -425,7 +425,13 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
-ref_slot = st.empty()   # filled further down once the report (if any) is known
+# Reference box (left) with a Reset reference button beside it (right); both filled in further down.
+try:
+    _ref_cols = st.columns([6, 1.4], vertical_alignment="center")
+except TypeError:  # older Streamlit without vertical_alignment
+    _ref_cols = st.columns([6, 1.4])
+ref_slot = _ref_cols[0].empty()   # filled further down once the report (if any) is known
+ref_reset_col = _ref_cols[1]
 
 st.markdown(
     """
@@ -1145,6 +1151,29 @@ if base_analysis is not None:
 
 # Refresh the top heading now that the reference (saved by the add-on above) is known.
 _render_reference_heading(ref_slot, base_analysis)
+
+# Reset reference button beside the heading (drawn once, after the add-on above has saved the day's reference).
+try:
+    import closure_progress as _cp_ref
+    from zoneinfo import ZoneInfo as _ZI
+    _ref_day = (_cp_ref._report_day(base_analysis["current_pending_report"]) if base_analysis is not None
+                else pd.Timestamp.now(tz=_ZI("Asia/Kolkata")).date().isoformat())
+    if _cp_ref.load_saved_baseline(_ref_day):
+        with ref_reset_col:
+            if st.session_state.get("_ref_reset_confirm"):
+                if st.button("Yes, reset", key="top_ref_reset_yes", type="primary", use_container_width=True):
+                    st.session_state["_ref_reset_confirm"] = False
+                    _cp_ref.clear_saved_baseline(_ref_day)
+                    st.rerun()
+                if st.button("Cancel", key="top_ref_reset_cancel", use_container_width=True):
+                    st.session_state["_ref_reset_confirm"] = False
+                    st.rerun()
+            elif st.button("Reset reference", key="top_ref_reset", use_container_width=True,
+                           help="Forget this day's reference. The first report of the day becomes the new reference."):
+                st.session_state["_ref_reset_confirm"] = True
+                st.rerun()
+except Exception as _ref_exc:
+    st.caption(f"Reset reference is unavailable ({type(_ref_exc).__name__}).")
 
 _tm = st.session_state.get("_timings")
 if _tm:
