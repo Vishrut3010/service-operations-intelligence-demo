@@ -1073,6 +1073,18 @@ if base_analysis is not None:
         with st.expander("Problem Finder error details"):
             st.code(_tb.format_exc())
 
+# Closure Progress add-on: first Pending report = reference, later reports show closure improvement.
+# Read-only and isolated, so it can never break the views above.
+if base_analysis is not None:
+    try:
+        from closure_progress import render_closure_progress
+        render_closure_progress(st, base_analysis)
+    except Exception as _cp_exc:
+        import traceback as _tb
+        st.caption(f"Closure progress is unavailable ({type(_cp_exc).__name__}: {_cp_exc}).")
+        with st.expander("Closure progress error details"):
+            st.code(_tb.format_exc())
+
 _tm = st.session_state.get("_timings")
 if _tm:
     st.caption("⏱ last timings (s): " + " · ".join(f"{k} {v}" for k, v in _tm.items()))

@@ -443,7 +443,7 @@ def age_pivot(df: pd.DataFrame, group_aliases: Sequence[str], group_name: str) -
         return pd.DataFrame(columns=cols)
     work = pd.DataFrame({"Days": pd.to_numeric(df["Days Old"], errors="coerce").fillna(0).astype(int)})
     gcol = find_col(df, list(group_aliases)) if group_aliases else None
-    work[group_name] = canonical_labels(df[gcol]).to_numpy() if gcol else "Hyderabad Branch"
+    work[group_name] = canonical_labels(df[gcol]).to_numpy() if gcol else "Ahmedabad Branch"
     work["2 days"] = (work["Days"] == 2).astype(int)
     work["3 days"] = (work["Days"] == 3).astype(int)
     work["4+ days"] = (work["Days"] >= 4).astype(int)
@@ -1875,7 +1875,7 @@ def scope_analysis(analysis: Dict[str, Any], scope_mode: str = "branch", selecti
     scoped["scope_mode"] = mode
     scoped["scope_selection"] = clean_text(selection)
     scoped["scope_label"] = (
-        "Hyderabad Branch" if mode == "branch" else
+        "Ahmedabad Branch" if mode == "branch" else
         f"Franchise: {clean_text(selection)}" if mode == "franchise" else
         f"Service Executive: {clean_text(selection)}"
     )
@@ -2176,7 +2176,7 @@ def make_priority_png(analysis: Dict[str, Any]) -> bytes:
         context = f"Executive view: all franchises assigned to {selection}"
     else:
         title = "Pending calls — 20 oldest tickets"
-        context = "Hyderabad Service Branch"
+        context = "Ahmedabad Service Branch"
     fig.text(0.018, 0.962, title, fontsize=20, color="#303236", va="top")
     fig.text(0.018, 0.925,
              f"{context}  |  As of {snap.strftime('%d %b %Y, %I:%M %p')}  |  Ordered by call age, oldest first",
@@ -2361,7 +2361,7 @@ def make_management_png(analysis: Dict[str, Any]) -> bytes:
         scope_subtitle = f"Service Executive: {selection} · Assigned franchise queues"
     else:
         heading = "SERVICE OPERATIONS | DAILY MANAGEMENT BRIEF"
-        scope_subtitle = "Hyderabad Branch"
+        scope_subtitle = "Ahmedabad Branch"
 
     snap = analysis["current_pending_report"]["snapshot_dt"]
     fig.text(0.04, 0.963, heading, fontsize=18.5, weight="bold", color=navy, va="top")
@@ -2694,7 +2694,7 @@ def make_management_png(analysis: Dict[str, Any]) -> bytes:
 
 def make_sa_productivity_png(analysis: Dict[str, Any]) -> bytes:
     """Franchise view tab: service ambassador (SA) productivity against the daily target."""
-    scope = analysis.get("scope_label", "Hyderabad Branch")
+    scope = analysis.get("scope_label", "Ahmedabad Branch")
     mode = analysis.get("scope_mode", "branch")
     day = analysis.get("sa_analysis_date", analysis["analysis_date"])
     frame = analysis.get("sa_productivity_hierarchy", pd.DataFrame())
@@ -2782,7 +2782,7 @@ def make_excel(analysis: Dict[str, Any]) -> bytes:
         overview.set_column("B:B", 30)
         overview.set_column("C:F", 18)
         overview.merge_range("A1:F1", "SERVICE OPERATIONS ANALYSIS", title_fmt)
-        overview.merge_range("A2:F2", f"Hyderabad Branch · Analysis date {_date_label(analysis['analysis_date'])} · Snapshot {analysis['current_pending_report']['snapshot_dt'].strftime('%d %b %Y %H:%M')}", subtitle_fmt)
+        overview.merge_range("A2:F2", f"Ahmedabad Branch · Analysis date {_date_label(analysis['analysis_date'])} · Snapshot {analysis['current_pending_report']['snapshot_dt'].strftime('%d %b %Y %H:%M')}", subtitle_fmt)
         overview.merge_range("A4:F4", "KEY METRICS", section_fmt)
         kpis = [
             ("Unique pending tickets", analysis["current_unique_tickets"]),
@@ -3554,7 +3554,7 @@ def make_group_heatmap_png(analysis: Dict[str, Any], group: str = "executive", s
     if total["css_n"] is None:
         missing.append("CSS % (no Customer Satisfaction report)")
     snap = analysis["current_pending_report"]["snapshot_dt"]
-    scope = analysis.get("scope_label", "Hyderabad Branch")
+    scope = analysis.get("scope_label", "Ahmedabad Branch")
     subtitle = f"{scope}  |  Pending as of {snap:%d %b %Y, %I:%M %p}"
     footer = ("Colour scale per column: green = better, red = worse. "
               f">{AGED_A} / >{AGED_B} / >{AGED_C} / >{AGED_D} Days = each call is counted once, in the band it falls in (e.g. a 6-day call is under >{AGED_C}). "
@@ -3591,7 +3591,7 @@ def make_top_pending_heatmap_png(analysis: Dict[str, Any], n: int = 20) -> bytes
         fills.append([_scale_color(float(days.iloc[i]), lo, mid, hi, False) if k == "Days Old" else None
                       for k, *_ in cols])
     snap = analysis["current_pending_report"]["snapshot_dt"]
-    scope = analysis.get("scope_label", "Hyderabad Branch")
+    scope = analysis.get("scope_label", "Ahmedabad Branch")
     subtitle = (f"{scope}  |  As of {snap:%d %b %Y, %I:%M %p}  |  "
                 f"{analysis['current_unique_tickets']:,} active pending tickets  |  Oldest first")
     return _draw_table(f"Top {len(top)} pending calls", subtitle, [c[1] for c in cols], [c[2] for c in cols],
@@ -3700,7 +3700,7 @@ def _make_branch_summary_png_impl(analysis: Dict[str, Any], show_coverage: bool 
     FULL = 12.4                                   # page width in inches (was 16.8): same dpi, bigger text, fewer pixels
     HALF = (FULL + 0.36) / 2 - 0.36
     snap = analysis["current_pending_report"]["snapshot_dt"]
-    scope = analysis.get("scope_label", "Hyderabad Branch")
+    scope = analysis.get("scope_label", "Ahmedabad Branch")
     tbl = build_group_table(analysis, "executive")
     day = tbl["closure_day"]
     tot = tbl["total"]
