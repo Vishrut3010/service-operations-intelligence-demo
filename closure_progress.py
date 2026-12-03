@@ -188,17 +188,29 @@ def resolve_baseline(base_analysis: Dict[str, Any], allow_save: bool = True) -> 
                         + ". Upload the next Pending Calls report today and the improvement on closures will appear here.")}
 
 
-def compute_closure_progress(base_analysis: Dict[str, Any], baseline: Dict[str, Any]) -> Dict[str, Any]:
+def compute_closure_progress(base_analysis: Dict[str, Any], baseline: Dict[str, Any],
+                             scope_mode: str = "branch", selection: str = "") -> Dict[str, Any]:
     reports = base_analysis["reports"]
     current = base_analysis["current_pending_report"]
     cur_ts = pd.Timestamp(current["snapshot_dt"])
-    base_map: Dict[str, Dict[str, Any]] = baseline["map"]
-    cur_map, cur_stats = _state_map(current, reports)
+    base_all: Dict[str, Dict[str, Any]] = baseline["map"]
+    cur_all, cur_stats = _state_map(current, reports)
+
+    # Scope (branch / one franchise / one executive), matched the same way the app's own tabs match names.
+    # Reference calls are scoped by the franchise/executive they had AT THE REFERENCE, latest calls by the
+    # one they have NOW. A reference call counts as cleared only if it is gone from the whole branch queue.
+    field = {"franchise": "franchise", "executive": "executive"}.get(scope_mode)
+    target = E.norm(selection)
+    if field:
+        base_map = {t: i for t, i in base_all.items() if E.norm(i.get(field, "")) == target}
+        cur_map = {t: i for t, i in cur_all.items() if E.norm(i.get(field, "")) == target}
+    else:
+        base_map, cur_map = base_all, cur_all
 
     base_ids, cur_ids = set(base_map), set(cur_map)
-    cleared = base_ids - cur_ids
-    still = base_ids & cur_ids
-    new = cur_ids - base_ids
+    cleared = base_ids - set(cur_all)
+    still = base_ids & set(cur_all)
+    new = cur_ids - set(base_all)
 
     # Why did a baseline call leave the queue? Only what the reports can actually show.
     soft_ids = set(cur_stats.get("soft_closed_ids", set())) | E.soft_closure_ticket_ids_as_of(reports, cur_ts)
@@ -214,12 +226,12 @@ def compute_closure_progress(base_analysis: Dict[str, Any], baseline: Dict[str, 
     cur_gt2 = count_over(cur_map, cur_ids, PENDING_MIN_AGE)
     aged_base = count_over(base_map, base_ids, AGED)
     aged_cleared = count_over(base_map, cleared, AGED)
-    aged_still = count_over(cur_map, still, AGED)          # how old they are NOW
+    aged_still = count_over(cur_all, still, AGED)          # how old they are NOW
 
     base_total = len(base_ids)
     oldest_rows = []
-    for t in sorted(still, key=lambda k: -float(cur_map[k].get("age") or 0))[:15]:
-        c, b = cur_map[t], base_map[t]
+    for t in sorted(still, key=lambda k: -float(cur_all[k].get("age") or 0))[:15]:
+        c, b = cur_all[t], base_map[t]
         oldest_rows.append({"Ticket No": t, "Days Old at baseline": b.get("age"), "Days Old now": c.get("age"),
                             "Franchise": c.get("franchise"), "Executive": c.get("executive"), "Status": c.get("status")})
 
@@ -237,6 +249,7 @@ def compute_closure_progress(base_analysis: Dict[str, Any], baseline: Dict[str, 
         "baseline_origin": baseline.get("origin", ""), "baseline_basis": baseline.get("basis", ""),
         "current_name": current.get("filename", ""), "current_ts": cur_ts,
         "hours_between": (cur_ts - pd.Timestamp(baseline["snapshot_ts"])).total_seconds() / 3600.0,
+        "scope_mode": scope_mode, "scope_selection": selection,
         "base_total": base_total, "cur_total": len(cur_ids), "net_change": len(cur_ids) - base_total,
         "cleared": len(cleared), "closure_pct": (100.0 * len(cleared) / base_total) if base_total else None,
         "cleared_soft": len(cleared_soft), "cleared_excluded": len(cleared_excluded), "cleared_absent": len(cleared_absent),
@@ -298,7 +311,7 @@ def _show_reference(st, day: str, current: Optional[Dict[str, Any]] = None) -> N
     st.info(line)
 
 
-def render_closure_progress(st, base_analysis: Dict[str, Any]) -> None:
+def render_closure_progress(st, base_analysis: Dict[str, Any], scope_mode: str = "branch", selection: str = "") -> None:
     st.markdown("---")
     st.subheader("Closure progress vs reference report")
     st.caption("The first Pending Calls report of each day is saved as that day's reference. Each later report "
@@ -312,9 +325,11 @@ def render_closure_progress(st, base_analysis: Dict[str, Any]) -> None:
         _reset_controls(st, base_analysis, info["day"], key="cp_a")
         return
 
-    res = compute_closure_progress(base_analysis, info["baseline"])
+    res = compute_closure_progress(base_analysis, info["baseline"], scope_mode, selection)
     _show_reference(st, info["day"], base_analysis["current_pending_report"])
-    st.caption(f"{res['hours_between']:.1f} hours between the reference and the latest report.")
+    scope_txt = ("the whole branch" if scope_mode == "branch" else
+                 f"franchise {selection}" if scope_mode == "franchise" else f"executive {selection}")
+    st.caption(f"Showing {scope_txt} · {res['hours_between']:.1f} hours between the reference and the latest report.")
 
     c1, c2, c3 = st.columns(3)
     c1.metric("Calls at reference", f"{res['base_total']:,}")
@@ -349,7 +364,7 @@ def render_closure_progress(st, base_analysis: Dict[str, Any]) -> None:
 
     try:
         st.download_button("↓  Download closure progress (Excel)", data=to_excel(res),
-                           file_name=f"ahmedabad_branch_closure_progress_{res['current_ts']:%Y-%m-%d_%H%M}.xlsx",
+                           file_name=f"ahmedabad_branch_closure_progress{'_' + E.norm(selection) if selection else ''}_{res['current_ts']:%Y-%m-%d_%H%M}.xlsx",
                            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                            key="cp_download")
     except Exception as exc:

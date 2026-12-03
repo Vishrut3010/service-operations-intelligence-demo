@@ -1078,7 +1078,13 @@ if base_analysis is not None:
 if base_analysis is not None:
     try:
         from closure_progress import render_closure_progress
-        render_closure_progress(st, base_analysis)
+        # Follow the open tab: whole branch, the selected franchise, or the selected executive.
+        _cp_mode, _cp_sel = "branch", ""
+        if view_choice == "Franchise-wise" and st.session_state.get("selected_franchise"):
+            _cp_mode, _cp_sel = "franchise", st.session_state["selected_franchise"]
+        elif view_choice == "Executive-wise" and st.session_state.get("selected_executive"):
+            _cp_mode, _cp_sel = "executive", st.session_state["selected_executive"]
+        render_closure_progress(st, base_analysis, _cp_mode, _cp_sel)
     except Exception as _cp_exc:
         import traceback as _tb
         st.caption(f"Closure progress is unavailable ({type(_cp_exc).__name__}: {_cp_exc}).")
