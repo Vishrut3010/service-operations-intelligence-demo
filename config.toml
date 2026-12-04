@@ -1,0 +1,19 @@
+[theme]
+base = "light"
+primaryColor = "#0E7C86"
+backgroundColor = "#F6F8FA"
+secondaryBackgroundColor = "#FFFFFF"
+textColor = "#2B2F33"
+font = "sans serif"
+
+[server]
+maxUploadSize = 200
+fileWatcherType = "none"      # no file-watching overhead on the server
+runOnSave = false
+
+[client]
+toolbarMode = "minimal"
+showErrorDetails = true
+
+[browser]
+gatherUsageStats = false
