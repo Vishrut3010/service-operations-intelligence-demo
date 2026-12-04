@@ -14,6 +14,7 @@ import io
 import json
 import os
 from datetime import datetime
+from zoneinfo import ZoneInfo
 from typing import Any, Dict, List, Optional
 
 import pandas as pd
@@ -69,7 +70,7 @@ def load_saved_baseline(day: str) -> Optional[Dict[str, Any]]:
 def save_baseline(day: str, filename: str, snapshot_dt: pd.Timestamp, source: str, tickets: Dict[str, Dict[str, Any]]) -> bool:
     days = _read_store()
     days[day] = {"filename": filename, "snapshot_dt": pd.Timestamp(snapshot_dt).isoformat(),
-                 "timestamp_basis": source, "saved_at": datetime.now().isoformat(timespec="seconds"),
+                 "timestamp_basis": source, "saved_at": datetime.now(ZoneInfo("Asia/Kolkata")).isoformat(timespec="seconds"),
                  "tickets": tickets}
     return _write_store(days)
 

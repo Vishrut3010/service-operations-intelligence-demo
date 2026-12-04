@@ -1,259 +1,463 @@
 from __future__ import annotations
 
-import base64
-import hashlib
 import io
+import hashlib
 import os
-import re
-import time
-import traceback
-from concurrent.futures import ThreadPoolExecutor
-from functools import lru_cache
-from datetime import date
-from zoneinfo import ZoneInfo
+from pathlib import Path
+
+import pandas as pd
+import streamlit as st
 
 import matplotlib
 matplotlib.use("Agg")
 
-import pandas as pd
-import streamlit as st
-from PIL import Image, ImageDraw, ImageFont
-
-import service_ops_engine_v3 as _engine_module
 from service_ops_engine_v3 import (
     analyze_reports, parse_report, make_management_png, make_priority_png, scope_analysis,
     make_branch_summary_png, make_group_heatmap_png, make_top_pending_heatmap_png,
-    make_sa_productivity_png, build_group_table, drilldown_calls, AGE_THRESHOLDS,
-    clean_text, _classify, _colour_column, _scale_color, _pct, _num, HEADER_FILL,
+    make_sa_productivity_png, build_group_table, drilldown_calls, AGE_THRESHOLDS, EXEC_ALIASES,
+    FRANCHISE_ALIASES, find_col, clean_text, _colour_column, _scale_color, _pct, _num, HEADER_FILL,
 )
 
-# ----------------------------------------------------------------------------- Service Pulse branding
-APP_NAME = "Service Pulse"
-APP_TAGLINE = "Branch service, at a glance"
+import service_ops_engine_v3 as _engine_module
 
-# Calm "pulse" teal on white with charcoal text (taken from the IFB logo). No red anywhere in the brand layer.
-TEAL = "#0E7C86"
-TEAL_DEEP = "#0A5C64"
-TEAL_SOFT = "#E7F4F5"
-INK = "#2B2F33"
-MUTED = "#6B7680"
-LINE = "#E3E8EC"
+# Changes whenever the engine file changes, so old cached report images are never reused after an update.
+try:
+    ENGINE_VERSION = str(int(os.path.getmtime(_engine_module.__file__)))
+except Exception:
+    ENGINE_VERSION = "0"
 
-IFB_LOGO_B64 = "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"
-IFB_LOGO_DATA_URI = "data:image/png;base64," + IFB_LOGO_B64
+APP_TITLE = "Service Operations Intelligence"
 
+st.set_page_config(
+    page_title=APP_TITLE,
+    page_icon="📊",
+    layout="wide",
+    initial_sidebar_state="collapsed",
+)
 
-@lru_cache(maxsize=1)
-def _logo() -> Image.Image:
-    return Image.open(io.BytesIO(base64.b64decode(IFB_LOGO_B64))).convert("RGB")
+# Official logo artwork supplied by the user, embedded so deployment needs no extra asset files.
+IFB_LOGO_DATA_URI = "data:image/png;base64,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"
 
-
-@lru_cache(maxsize=8)
-def _font(px: int, bold: bool) -> ImageFont.ImageFont:
-    names = (["DejaVuSans-Bold.ttf", "Arial Bold.ttf", "arialbd.ttf"] if bold
-             else ["DejaVuSans.ttf", "Arial.ttf", "arial.ttf"])
-    for name in names:
-        try:
-            return ImageFont.truetype(name, px)
-        except OSError:
-            continue
-    try:                                    # matplotlib always ships DejaVu
-        from matplotlib import font_manager
-        return ImageFont.truetype(font_manager.findfont("DejaVu Sans:bold" if bold else "DejaVu Sans"), px)
-    except Exception:
-        return ImageFont.load_default()
-
-
-def brand_png(png: bytes, subtitle: str = APP_TAGLINE) -> bytes:
-    """Return the report image with a white Service Pulse header (IFB logo, name, teal rules) on top.
-
-    Pure post-processing, so no report builder has to change. If anything goes wrong the original image is
-    returned untouched, so a download can never fail because of """
-    try:
-        body = Image.open(io.BytesIO(png)).convert("RGB")
-        width = body.width
-        s = min(max(width / 1500.0, 0.75), 1.7)           # header scales with the image, within sane limits
-        pad, top_rule, bottom_rule = int(26 * s), max(int(8 * s), 4), max(int(4 * s), 2)
-        logo_h = int(74 * s)
-        logo = _logo().resize((int(_logo().width * logo_h / _logo().height), logo_h), Image.LANCZOS)
-        head_h = top_rule + logo_h + 2 * pad + bottom_rule
-
-        canvas = Image.new("RGB", (width, head_h + body.height), "white")
-        draw = ImageDraw.Draw(canvas)
-        draw.rectangle([0, 0, width, top_rule], fill=TEAL)
-        canvas.paste(logo, (pad, top_rule + pad))
-
-        x = pad + logo.width + int(28 * s)
-        draw.line([(x - int(14 * s), top_rule + pad), (x - int(14 * s), top_rule + pad + logo_h)], fill=LINE, width=max(int(2 * s), 1))
-        name_font, sub_font = _font(int(30 * s), True), _font(int(15 * s), False)
-        draw.text((x, top_rule + pad + int(6 * s)), APP_NAME, font=name_font, fill=TEAL_DEEP)
-        draw.text((x, top_rule + pad + int(46 * s)), subtitle, font=sub_font, fill=MUTED)
-        draw.rectangle([0, head_h - bottom_rule, width, head_h], fill=TEAL_SOFT)
-        canvas.paste(body, (0, head_h))
-
-        out = io.BytesIO()
-        canvas.save(out, format="PNG", optimize=False, compress_level=3)
-        return out.getvalue()
-    except Exception:
-        return png
-
-APP_TITLE = APP_NAME
-IST = ZoneInfo("Asia/Kolkata")
-
-
-def _mtime(module) -> str:
-    try:
-        return str(int(os.path.getmtime(module.__file__)))
-    except Exception:
-        return "0"
-
-
-# Changes whenever the engine file changes, so old cached report images are never reused.
-ENGINE_VERSION = _mtime(_engine_module)
-
-st.set_page_config(page_title=APP_TITLE, page_icon="💠", layout="wide", initial_sidebar_state="collapsed")
-
-# Theme colours live in .streamlit/config.toml; this stylesheet only adds layout and the pill / card look.
-STYLE = """
-<style>
-  :root {
-    --teal: #0E7C86; --teal-deep: #0A5C64; --teal-soft: #E7F4F5;
-    --ink: #2B2F33; --muted: #6B7680; --line: #E3E8EC; --card: #FFFFFF;
-    --brand-serif: "Rockwell Extra Bold", Rockwell, "Roboto Slab", Georgia, serif;
-  }
-  #MainMenu, footer { visibility: hidden; }
-  [data-testid="stMain"] .block-container { max-width: 1320px; padding: 0 1.4rem 2rem; }
-
-  /* Header: white bar, logo left, thin teal rule */
-  .sp-bar {
-    display: flex; align-items: center; gap: 18px; padding: 14px 20px; margin: 0 -1.4rem 18px;
-    background: #fff; border-top: 5px solid var(--teal); border-bottom: 1px solid var(--line);
-    box-shadow: 0 2px 10px rgba(20, 40, 60, .05);
-  }
-  .sp-bar img { height: 54px; width: auto; flex: 0 0 auto; }
-  .sp-bar .sp-sep { width: 1px; align-self: stretch; background: var(--line); }
-  .sp-bar h1 { margin: 0; padding: 0; font-family: var(--brand-serif); font-size: clamp(22px, 3.4vw, 30px);
-               line-height: 1.1; color: var(--teal-deep); letter-spacing: -.01em; }
-  .sp-bar p { margin: 4px 0 0; color: var(--muted); font-size: 13px; }
-
-  /* Step labels */
-  .sp-step { display: flex; align-items: center; gap: 10px; margin: 18px 0 8px; font-weight: 700; color: var(--ink); font-size: 15px; }
-  .sp-step b { display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px;
-               border-radius: 50%; background: var(--teal); color: #fff; font-size: 13px; }
-  .sp-step small { color: var(--muted); font-weight: 400; font-size: 12px; }
-
-  /* Reference card */
-  .sp-ref { padding: 12px 18px; border-radius: 14px; background: var(--card); border: 1px solid var(--line);
-            border-left: 5px solid var(--teal); box-shadow: 0 1px 6px rgba(20, 40, 60, .05); }
-  .sp-ref span { color: var(--teal); font-size: 10px; font-weight: 800; letter-spacing: .14em; }
-  .sp-ref div { color: var(--ink); font-size: clamp(18px, 2.6vw, 24px); font-weight: 800; margin-top: 3px; }
-
-  /* Uploader + expander as soft cards */
-  [data-testid="stExpander"] { background: var(--card); border: 1px solid var(--line) !important; border-radius: 14px;
-                               box-shadow: 0 1px 6px rgba(20, 40, 60, .05); }
-  [data-testid="stFileUploaderDropzone"] { border: 2px dashed #B7D6D9; border-radius: 14px; background: var(--teal-soft); }
-  [data-testid="stFileUploaderDropzone"]:hover { border-color: var(--teal); }
-
-  /* Report / view pickers: pill buttons instead of radio dots */
-  div[data-testid="stRadio"] div[role="radiogroup"] { display: flex; flex-wrap: wrap; gap: 8px; }
-  div[data-testid="stRadio"] label[data-baseweb="radio"] {
-    margin: 0; padding: 9px 16px; border: 1px solid var(--line); border-radius: 999px; background: var(--card);
-    cursor: pointer; transition: border-color .12s, box-shadow .12s;
-  }
-  div[data-testid="stRadio"] label[data-baseweb="radio"] > div:first-child { display: none; }
-  div[data-testid="stRadio"] label[data-baseweb="radio"] p { margin: 0; font-weight: 600; font-size: 14px; }
-  div[data-testid="stRadio"] label[data-baseweb="radio"]:hover { border-color: var(--teal); }
-  div[data-testid="stRadio"] label[data-baseweb="radio"]:has(input:checked) {
-    background: var(--teal); border-color: var(--teal); box-shadow: 0 3px 10px rgba(14, 124, 134, .28);
-  }
-  div[data-testid="stRadio"] label[data-baseweb="radio"]:has(input:checked) p { color: #fff; }
-
-  /* Buttons */
-  div[data-testid="stDownloadButton"] button, div[data-testid="stButton"] button { border-radius: 12px; font-weight: 700; min-height: 46px; }
-  div[data-testid="stDownloadButton"] button[kind="primary"], div[data-testid="stBaseButton-primary"] {
-    background: var(--teal); border-color: var(--teal); color: #fff;
-  }
-  [data-testid="stForm"] { border: 0; padding: 0; }
-  [data-testid="stImage"] img { border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 2px 10px rgba(20, 40, 60, .06); }
-  div[data-testid="stDataFrame"] { border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
-
-  /* Footer */
-  .sp-foot { margin-top: 2.2rem; padding: .9rem 0 0; border-top: 3px solid var(--teal); text-align: center;
-             color: var(--muted); font-size: 12px; line-height: 1.6; }
-  .sp-foot strong { color: var(--ink); }
-
-  /* The heatmap grid can leave a floating cell preview on top of the calls pop-up; hide it while a dialog is open. */
-  body:has([data-testid="stDialog"]) #portal [class*="gdg-"],
-  body:has(div[role="dialog"]) #portal [class*="gdg-"] { display: none !important; }
-  [data-testid="stDialog"], div[role="dialog"] { z-index: 1000050 !important; }
-
-  /* Phones: stack columns, bigger tap targets, tighter header */
-  @media (max-width: 760px) {
-    [data-testid="stMain"] .block-container { padding: 0 .8rem 1.5rem; }
-    .sp-bar { margin: 0 -.8rem 14px; padding: 10px 14px; gap: 12px; }
-    .sp-bar img { height: 42px; }
-    .sp-bar p { font-size: 12px; }
-    div[data-testid="stHorizontalBlock"] { flex-wrap: wrap; gap: .6rem; }
-    div[data-testid="stHorizontalBlock"] > div[data-testid="stColumn"], div[data-testid="stHorizontalBlock"] > div[data-testid="column"] {
-      flex: 1 1 100% !important; min-width: 100% !important;
-    }
-    div[data-testid="stRadio"] div[role="radiogroup"] { display: grid; grid-template-columns: 1fr 1fr; }
-    div[data-testid="stRadio"] label[data-baseweb="radio"] { justify-content: center; text-align: center; padding: 11px 8px; border-radius: 12px; }
-    div[data-testid="stRadio"] label[data-baseweb="radio"] p { font-size: 13px; }
-    div[data-testid="stDownloadButton"] button, div[data-testid="stButton"] button { min-height: 52px; }
-  }
-</style>
-"""
-
-st.markdown(STYLE, unsafe_allow_html=True)
 st.markdown(
-    f"""
-    <div class="sp-bar">
-      <img src="{IFB_LOGO_DATA_URI}" alt="IFB — Set yourself free" />
-      <div class="sp-sep"></div>
-      <div><h1>{APP_TITLE}</h1><p>{APP_TAGLINE} · your branch's calls, one tap away</p></div>
+    """
+    <style>
+      :root {
+        --navy: #172634;
+        --navy-2: #223444;
+        --ifb-red: #D6424E;
+        --ink: #EDF2F7;
+        --muted: #B3C0CC;
+        --line: #344657;
+        --paper: #1A2733;
+        --page: #101820;
+        --brand-serif: "Rockwell Extra Bold", Rockwell, "Roboto Slab", Georgia, serif;
+        --body-sans: Arial, "Helvetica Neue", Helvetica, sans-serif;
+      }
+      html, body, [data-testid="stAppViewContainer"], [data-testid="stMain"] {
+        font-family: var(--body-sans) !important;
+        color: var(--ink) !important;
+        background: var(--page) !important;
+      }
+      #MainMenu, footer, header { visibility: hidden; }
+      [data-testid="stAppViewContainer"] {
+        background: radial-gradient(ellipse at top left, #1B2A37 0%, #101820 58%, #0D141B 100%) !important;
+      }
+      [data-testid="stMain"] .block-container {
+        max-width: 1450px;
+        padding-top: 1.65rem;
+        padding-bottom: 2.2rem;
+      }
+      .hero {
+        position: relative;
+        overflow: hidden;
+        display: flex;
+        align-items: center;
+        gap: 21px;
+        min-height: 145px;
+        padding: 25px 27px;
+        margin-bottom: 22px;
+        border: 1px solid #344758;
+        border-radius: 19px;
+        background: linear-gradient(112deg, #1A2733 0%, #1D2D3B 55%, #243441 100%);
+        box-shadow: 0 12px 32px rgba(0, 0, 0, .24);
+      }
+      .brand-logo {
+        position: relative;
+        z-index: 2;
+        display: block;
+        flex: 0 0 auto;
+        width: 138px;
+        height: auto;
+        object-fit: contain;
+        border: 1px solid #E6E9EC;
+        border-radius: 9px;
+        background: #FFFFFF;
+        padding: 3px;
+      }
+      .hero-copy { position: relative; z-index: 2; min-width: 0; }
+      .eyebrow {
+        margin: 0 0 7px 0;
+        color: #FF737B;
+        font-family: var(--body-sans);
+        font-size: 10px;
+        line-height: 1.3;
+        font-weight: 800;
+        letter-spacing: .16em;
+      }
+      .hero h1 {
+        margin: 0;
+        color: #F4F7FA;
+        font-family: var(--brand-serif);
+        font-size: clamp(23px, 3.5vw, 31px);
+        font-weight: 800;
+        line-height: 1.12;
+        letter-spacing: -.025em;
+      }
+      .hero p {
+        margin: 9px 0 0 0;
+        color: #BDCAD4;
+        font-family: var(--body-sans);
+        font-size: 13px;
+        line-height: 1.45;
+      }
+      .upload-title {
+        display: flex;
+        align-items: center;
+        gap: 11px;
+        margin: 2px 0 4px 0;
+        color: #F0F4F8;
+        font-family: var(--body-sans);
+        font-size: 16px;
+        font-weight: 750;
+      }
+      .upload-subtitle {
+        margin: 0 0 13px 0;
+        color: #AEBCC8;
+        font-family: var(--body-sans);
+        font-size: 12px;
+        line-height: 1.5;
+      }
+      .upload-symbol {
+        width: 33px;
+        height: 33px;
+        border-radius: 10px;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        color: #FFFFFF;
+        background: #3A2730;
+        font-size: 18px;
+      }
+      [data-testid="stForm"] { border: 0; padding: 0; }
+      div[data-testid="stFileUploader"] {
+        padding: 10px 12px;
+        border: 1px dashed #506273;
+        border-radius: 14px;
+        background: rgba(27, 40, 52, .92) !important;
+      }
+      div[data-testid="stFileUploader"] section {
+        border: 0 !important;
+        background: transparent !important;
+      }
+      div[data-testid="stFileUploader"] section > div,
+      div[data-testid="stFileUploaderDropzone"] {
+        background: transparent !important;
+        color: #EAF0F5 !important;
+      }
+      div[data-testid="stFileUploader"] button,
+      div[data-testid="stFileUploader"] section button,
+      div[data-testid="stFileUploaderDropzone"] button,
+      div[data-testid="stFileUploaderDropzone"] button[kind="secondary"],
+      div[data-testid="stFileUploaderDropzone"] button[data-testid="stBaseButton-secondary"] {
+        color: #F5F7FA !important;
+        -webkit-text-fill-color: #F5F7FA !important;
+        background: #354858 !important;
+        border: 1px solid #D6424E !important;
+        opacity: 1 !important;
+        visibility: visible !important;
+        text-shadow: none !important;
+        box-shadow: none !important;
+      }
+      div[data-testid="stFileUploaderDropzone"] button span {
+        color: inherit !important;
+        -webkit-text-fill-color: inherit !important;
+      }
+      div[data-testid="stFileUploader"] button:hover,
+      div[data-testid="stFileUploader"] section button:hover,
+      div[data-testid="stFileUploaderDropzone"] button:hover {
+        color: #FFFFFF !important;
+        -webkit-text-fill-color: #FFFFFF !important;
+        background: #C93642 !important;
+        border-color: #F06C75 !important;
+      }
+      div[data-testid="stFileUploader"] button:focus,
+      div[data-testid="stFileUploader"] button:focus-visible,
+      div[data-testid="stFileUploaderDropzone"] button:focus,
+      div[data-testid="stFileUploaderDropzone"] button:focus-visible {
+        color: #FFFFFF !important;
+        -webkit-text-fill-color: #FFFFFF !important;
+        background: #354858 !important;
+        outline: 2px solid rgba(255, 115, 123, .55) !important;
+        outline-offset: 2px !important;
+      }
+      div[data-testid="stDownloadButton"] button {
+        width: 100%;
+        min-height: 53px;
+        white-space: normal;
+        border-radius: 12px;
+        font-family: var(--body-sans);
+        font-size: 13px;
+        font-weight: 750;
+        border: 1px solid #526170;
+        box-shadow: 0 6px 16px rgba(0, 0, 0, .24);
+        transition: transform .12s ease, box-shadow .12s ease;
+      }
+      div[data-testid="stDownloadButton"] button:hover {
+        transform: translateY(-1px);
+        box-shadow: 0 9px 22px rgba(0, 0, 0, .32);
+      }
+      div[data-testid="stHorizontalBlock"] > div:first-child div[data-testid="stDownloadButton"] button {
+        background: linear-gradient(135deg, #D6424E, #AE2733) !important;
+        color: #FFFFFF !important;
+        -webkit-text-fill-color: #FFFFFF !important;
+      }
+      div[data-testid="stHorizontalBlock"] > div:nth-child(2) div[data-testid="stDownloadButton"] button {
+        background: linear-gradient(135deg, #354858, #263541) !important;
+        color: #FFFFFF !important;
+        -webkit-text-fill-color: #FFFFFF !important;
+      }
+      /* Dark, high-contrast status alerts. */
+      [data-testid="stAlert"], div.stAlert, [role="alert"] {
+        background: #3A311D !important;
+        border: 1px solid #8B7131 !important;
+        border-left: 5px solid #E5B94B !important;
+        border-radius: 11px !important;
+        color: #FFE7A3 !important;
+        box-shadow: none !important;
+      }
+      [data-testid="stAlert"] *, div.stAlert *, [role="alert"] * {
+        color: #FFE7A3 !important;
+        -webkit-text-fill-color: #FFE7A3 !important;
+        text-shadow: none !important;
+        opacity: 1 !important;
+      }
+      [data-testid="stAlert"] svg, div.stAlert svg, [role="alert"] svg {
+        color: #F1C75B !important;
+        fill: #F1C75B !important;
+      }
+      div[data-testid="stFileUploader"] small,
+      div[data-testid="stFileUploader"] [data-testid="stMarkdownContainer"],
+      div[data-testid="stFileUploader"] [data-testid="stMarkdownContainer"] p {
+        color: #B8C6D1 !important;
+        -webkit-text-fill-color: #B8C6D1 !important;
+        opacity: 1 !important;
+      }
+      .ready-line {
+        display: flex;
+        align-items: center;
+        gap: 9px;
+        margin: 20px 0 13px 0;
+        padding: 11px 14px;
+        border: 1px solid #354858;
+        border-radius: 11px;
+        background: rgba(30, 45, 58, .9);
+        color: #D1DCE5;
+        font-family: var(--body-sans);
+        font-size: 12px;
+        font-weight: 700;
+      }
+      .ready-dot {
+        width: 8px;
+        height: 8px;
+        border-radius: 50%;
+        background: #54C18B;
+        box-shadow: 0 0 0 4px rgba(84,193,139,.13);
+      }
+      /* Persistent dark tab navigation with high contrast in every state. */
+      div[data-testid="stRadio"] div[role="radiogroup"] {
+        display: flex !important;
+        flex-wrap: nowrap !important;
+        align-items: stretch !important;
+        gap: 10px !important;
+        width: 100% !important;
+        padding: 7px !important;
+        margin: 6px 0 14px 0 !important;
+        background: #151F29 !important;
+        border: 1px solid #344657 !important;
+        border-radius: 14px !important;
+      }
+      div[data-testid="stRadio"] div[role="radiogroup"] > div[data-baseweb="radio"] {
+        flex: 1 1 0 !important;
+        min-width: 0 !important;
+        margin: 0 !important;
+        padding: 0 !important;
+        border: 0 !important;
+        background: transparent !important;
+      }
+      div[data-testid="stRadio"] div[role="radiogroup"] label[data-baseweb="radio"],
+      div[data-testid="stRadio"] div[role="radiogroup"] > div[data-baseweb="radio"] label,
+      div[data-testid="stRadio"] div[role="radiogroup"] > label,
+      div[data-testid="stRadio"] div[role="radiogroup"] label {
+        box-sizing: border-box !important;
+        width: 100% !important;
+        min-height: 48px !important;
+        display: flex !important;
+        align-items: center !important;
+        justify-content: center !important;
+        margin: 0 !important;
+        padding: 10px 14px !important;
+        border: 1px solid #405465 !important;
+        border-radius: 10px !important;
+        background: #243442 !important;
+        color: #E9F0F5 !important;
+        -webkit-text-fill-color: #E9F0F5 !important;
+        opacity: 1 !important;
+        cursor: pointer !important;
+      }
+      div[data-testid="stRadio"] div[role="radiogroup"] label *,
+      div[data-testid="stRadio"] div[role="radiogroup"] label p,
+      div[data-testid="stRadio"] div[role="radiogroup"] label span,
+      div[data-testid="stRadio"] div[role="radiogroup"] label div,
+      div[data-testid="stRadio"] div[role="radiogroup"] label [data-testid="stMarkdownContainer"] {
+        color: inherit !important;
+        -webkit-text-fill-color: inherit !important;
+        opacity: 1 !important;
+        text-shadow: none !important;
+        font-weight: 800 !important;
+      }
+      div[data-testid="stRadio"] div[role="radiogroup"] label > div:first-child { display: none !important; }
+      div[data-testid="stRadio"] div[role="radiogroup"] > div[data-baseweb="radio"]:has(input:checked) label,
+      div[data-testid="stRadio"] div[role="radiogroup"] label:has(input:checked),
+      div[data-testid="stRadio"] div[role="radiogroup"] label[aria-checked="true"] {
+        background: #C93642 !important;
+        border-color: #F06C75 !important;
+        color: #FFFFFF !important;
+        -webkit-text-fill-color: #FFFFFF !important;
+        box-shadow: 0 3px 12px rgba(214,66,78,.24) !important;
+      }
+      div[data-testid="stRadio"] div[role="radiogroup"] > div[data-baseweb="radio"]:has(input:checked) label *,
+      div[data-testid="stRadio"] div[role="radiogroup"] label:has(input:checked) *,
+      div[data-testid="stRadio"] div[role="radiogroup"] label[aria-checked="true"] * {
+        color: #FFFFFF !important;
+        -webkit-text-fill-color: #FFFFFF !important;
+      }
+      div[data-testid="stRadio"] div[role="radiogroup"] label:hover:not(:has(input:checked)) {
+        background: #354858 !important;
+        border-color: #D6424E !important;
+        color: #FFFFFF !important;
+        -webkit-text-fill-color: #FFFFFF !important;
+      }
+      div[data-testid="stRadio"] div[role="radiogroup"] label:hover:not(:has(input:checked)) * {
+        color: #FFFFFF !important;
+        -webkit-text-fill-color: #FFFFFF !important;
+      }
+      div[data-testid="stRadio"] div[role="radiogroup"] label p {
+        margin: 0 !important;
+        font-size: 14px !important;
+        line-height: 1.25 !important;
+        white-space: normal !important;
+        text-align: center !important;
+      }
+      div[data-testid="stRadio"] div[role="radiogroup"] input:focus-visible + div {
+        outline: 2px solid #FF737B !important;
+        outline-offset: 2px !important;
+      }
+      [data-testid="stSelectbox"] label,
+      [data-testid="stMultiSelect"] label,
+      [data-testid="stFileUploader"] label {
+        color: #E7EDF3 !important;
+        -webkit-text-fill-color: #E7EDF3 !important;
+        font-weight: 750 !important;
+      }
+      [data-testid="stSelectbox"] div[data-baseweb="select"] > div,
+      [data-testid="stMultiSelect"] div[data-baseweb="select"] > div {
+        background: #1D2B37 !important;
+        border-color: #4A5D6D !important;
+        color: #EDF2F7 !important;
+      }
+      [data-testid="stSelectbox"] div[data-baseweb="select"] *,
+      [data-testid="stMultiSelect"] div[data-baseweb="select"] * {
+        color: #EDF2F7 !important;
+        -webkit-text-fill-color: #EDF2F7 !important;
+      }
+      [data-testid="stCaptionContainer"], [data-testid="stCaptionContainer"] *,
+      [data-testid="stMarkdownContainer"], [data-testid="stMarkdownContainer"] p,
+      .stMarkdown, .stMarkdown p, .stText, label {
+        color: #D5DEE6;
+      }
+      [data-testid="stExpander"] {
+        background: #192631 !important;
+        border: 1px solid #344657 !important;
+        border-radius: 10px !important;
+      }
+      [data-testid="stExpander"] summary,
+      [data-testid="stExpander"] summary * { color: #EAF0F5 !important; }
+      /* The heatmap grid can leave a floating cell preview (e.g. a red "15" box) on top of the calls pop-up.
+         While a dialog is open, hide that grid overlay layer and keep the dialog above everything else. */
+      body:has([data-testid="stDialog"]) #portal .gdg-clip-region,
+      body:has([data-testid="stDialog"]) #portal .gdg-style,
+      body:has([data-testid="stDialog"]) #portal [class*="gdg-"],
+      body:has(div[role="dialog"]) #portal .gdg-clip-region,
+      body:has(div[role="dialog"]) #portal .gdg-style,
+      body:has(div[role="dialog"]) #portal [class*="gdg-"] {
+        display: none !important;
+        visibility: hidden !important;
+      }
+      [data-testid="stDialog"], div[role="dialog"] { z-index: 1000050 !important; }
+      @media (max-width: 760px) {
+        [data-testid="stMain"] .block-container { padding-left: 1rem; padding-right: 1rem; }
+        .hero { padding: 20px 16px; gap: 13px; min-height: 126px; }
+        .brand-logo { width: 105px; }
+        .hero h1 { font-size: 22px; }
+        .hero p { font-size: 12px; }
+        div[data-testid="stRadio"] div[role="radiogroup"] { gap: 5px !important; padding: 5px !important; }
+        div[data-testid="stRadio"] div[role="radiogroup"] label { padding: 8px 5px !important; min-height: 43px !important; }
+        div[data-testid="stRadio"] div[role="radiogroup"] label p { font-size: 11px !important; }
+      }
+    </style>
+    <div class="hero">
+      <img class="brand-logo" src="IFB_LOGO_HTML_PLACEHOLDER" alt="IFB — Set yourself free" />
+      <div class="hero-copy">
+        <div class="eyebrow">BRANCH SERVICE OPERATIONS</div>
+        <h1>Service Operations Intelligence</h1>
+      </div>
     </div>
-    """,
+    """.replace("IFB_LOGO_HTML_PLACEHOLDER", IFB_LOGO_DATA_URI),
     unsafe_allow_html=True,
 )
 
-
-def step(number: int, title: str, hint: str = "") -> None:
-    hint_html = f"<small>{hint}</small>" if hint else ""
-    st.markdown(f'<div class="sp-step"><b>{number}</b>{title} {hint_html}</div>', unsafe_allow_html=True)
-
-
-# Reference card (left) with a Reset reference button beside it (right); both filled in further down.
+# Reference box (left) with a Reset reference button beside it (right); both filled in further down.
 try:
     _ref_cols = st.columns([6, 1.4], vertical_alignment="center")
 except TypeError:  # older Streamlit without vertical_alignment
     _ref_cols = st.columns([6, 1.4])
-ref_slot = _ref_cols[0].empty()
+ref_slot = _ref_cols[0].empty()   # filled further down once the report (if any) is known
 ref_reset_col = _ref_cols[1]
 
-# ----------------------------------------------------------------------------- Step 1: upload
-# The uploader sits inside a form, so the app only analyses once, when "Load reports" is pressed. Without the form
-# every file that finishes uploading re-ran the whole parse + analysis on a partial set of files (the main reason
-# uploads felt slow). Once files are loaded the card folds into a one-line "n files loaded" strip.
-UPLOAD_KEY = "report_files"
-_already = st.session_state.get(UPLOAD_KEY) or []
-step(1, "Drop today's reports here", "Excel or CSV · select them all together, then tap Load reports")
-_strip = (f"✓  {len(_already)} file{'s' if len(_already) != 1 else ''} loaded — tap to change" if _already
-          else "Add your reports")
-with st.expander(_strip, expanded=not _already):
-    with st.form("upload_form"):
-        uploaded = st.file_uploader(
-            "Choose Excel or CSV files", type=["xlsx", "xls", "csv"], accept_multiple_files=True,
-            key=UPLOAD_KEY, label_visibility="collapsed",
-            help="Select several reports together, including hourly snapshots.")
-        st.caption("Pending Calls is required. Soft Closure, Calls Registered and Customer Satisfaction reports "
-                   "are optional extras.")
-        st.form_submit_button("Load reports", type="primary", use_container_width=True)
+st.markdown(
+    """
+    <div class="upload-title"><span class="upload-symbol">↑</span> Upload your reports</div>
+    <div class="upload-subtitle">Select one or more hourly Excel exports. Supporting Soft Closure and customer feedback reports can be included too.</div>
+    """,
+    unsafe_allow_html=True,
+)
 
+# Inside a form the app analyses once, when "Load reports" is pressed. Without it, every file that finished
+# uploading re-ran the whole parse + analysis on a partial set of files, which made uploads feel slow.
+with st.form("upload_form"):
+    uploaded = st.file_uploader(
+        "Choose Excel or CSV files",
+        type=["xlsx", "xls", "csv"],
+        accept_multiple_files=True,
+        label_visibility="collapsed",
+        help="Select several reports together, including hourly snapshots.",
+    )
+    st.form_submit_button("Load reports", type="primary", use_container_width=True)
 
-# ----------------------------------------------------------------------------- report helpers
 def read_csv_report(filename: str, data: bytes, order: int) -> dict:
     df = pd.read_csv(io.BytesIO(data), dtype=object)
+    from service_ops_engine_v3 import _classify
+
     report_type = _classify(df)
     # CSV exports sometimes have overlapping columns; use the supplied report name
     # to disambiguate a Soft Closure export from Calls Registered.
@@ -279,7 +483,20 @@ def read_csv_report(filename: str, data: bytes, order: int) -> dict:
     }
 
 
-
+def parse_uploaded_files(files) -> tuple[list[dict], list[str]]:
+    reports: list[dict] = []
+    errors: list[str] = []
+    for idx, file in enumerate(files):
+        try:
+            raw = file.getvalue()
+            if file.name.lower().endswith(".csv"):
+                parsed = read_csv_report(file.name, raw, idx)
+            else:
+                parsed = parse_report(file.name, raw, idx)
+            reports.append(parsed)
+        except Exception as exc:
+            errors.append(f"{file.name}: {exc}")
+    return reports, errors
 @st.cache_resource(show_spinner=False, max_entries=4)
 def cached_parse_reports(fingerprint: str, _files):
     """Parse each uploaded file once. Keyed by a short fingerprint (the file bytes are never re-hashed or
@@ -295,6 +512,7 @@ def cached_parse_reports(fingerprint: str, _files):
         except Exception as exc:
             return idx, None, f"{filename}: {type(exc).__name__}: {exc}"
 
+    from concurrent.futures import ThreadPoolExecutor
     jobs = list(enumerate(file_items))
     workers = max(1, min(len(jobs), (os.cpu_count() or 2), 8))
     if workers > 1:
@@ -316,6 +534,21 @@ def report_period_end_date(report: dict):
 
 def has_reliable_export_timestamp(report: dict) -> bool:
     return str(report.get("snapshot_source", "")).strip().lower() == "timestamp in filename"
+
+
+def report_choice_label(report: dict) -> str:
+    period_start = report.get("period_start")
+    period_end = report.get("period_end")
+    if period_start is not None and period_end is not None:
+        period_text = f"{pd.Timestamp(period_start):%d %b} – {pd.Timestamp(period_end):%d %b %Y}"
+    else:
+        period_text = f"Period not embedded · {report_period_end_date(report):%d %b %Y} inferred from export/upload"
+    if has_reliable_export_timestamp(report):
+        time_text = f"exported {pd.Timestamp(report['snapshot_dt']):%d %b %Y %H:%M:%S}"
+    else:
+        time_text = "export time not present in filename"
+    return f"{report['filename']} · {period_text} · {time_text} · {report.get('rows', 0):,} rows"
+
 
 def latest_candidates_for_type(reports: list[dict], report_type: str, cutoff_date=None):
     """Return best automatic choice, latest-date candidates and ambiguity flag."""
@@ -348,7 +581,8 @@ def cached_analyze_selected(fingerprint: str, _files,
     reports, errors = cached_parse_reports(fingerprint, _files)
     selected_orders = {str(k): int(v) for k, v in selected_orders_tuple}
     try:
-        base_analysis = analyze_reports(reports, date.fromisoformat(analysis_date_text),
+        from datetime import date as _date
+        base_analysis = analyze_reports(reports, _date.fromisoformat(analysis_date_text),
                                         selected_report_orders=selected_orders)
         status_message = ""
     except Exception as exc:
@@ -359,6 +593,7 @@ def cached_analyze_selected(fingerprint: str, _files,
 
 
 def safe_filename(value: str) -> str:
+    import re
     text = re.sub(r"[^A-Za-z0-9_-]+", "_", str(value)).strip("_")
     return text[:70] or "selected"
 
@@ -370,9 +605,10 @@ def get_scoped_analysis(base_analysis: dict, scope_mode: str, selection: str = "
     key = (fingerprint, scope_mode, selection)
     if key in cache:
         return cache[key]
-    t0 = time.perf_counter()
+    import time as _t
+    _t0 = _t.perf_counter()
     result = scope_analysis(base_analysis, scope_mode, selection)
-    st.session_state.setdefault("_timings", {})[f"scope {scope_mode}"] = round(time.perf_counter() - t0, 2)
+    st.session_state.setdefault("_timings", {})[f"scope {scope_mode}"] = round(_t.perf_counter() - _t0, 2)
     cache[key] = result
     # Bound session memory when executives move through many franchises.
     while len(cache) > 18:
@@ -392,12 +628,12 @@ REPORT_LABELS = {
 
 
 def _build_report_png(key: str, va: dict, show_coverage: bool) -> bytes:
-    """Draw one report and put the Service Pulse header on it (every downloaded image is branded)."""
-    t0 = time.perf_counter()
+    import time as _t
+    _t0 = _t.perf_counter()
     try:
-        return brand_png(_build_report_png_inner(key, va, show_coverage))
+        return _build_report_png_inner(key, va, show_coverage)
     finally:
-        st.session_state.setdefault("_timings", {})[f"draw {key}"] = round(time.perf_counter() - t0, 2)
+        st.session_state.setdefault("_timings", {})[f"draw {key}"] = round(_t.perf_counter() - _t0, 2)
 
 
 def _build_report_png_inner(key: str, va: dict, show_coverage: bool) -> bytes:
@@ -415,6 +651,7 @@ def _build_report_png_inner(key: str, va: dict, show_coverage: bool) -> bytes:
         from closure_progress import make_closure_progress_png
         return make_closure_progress_png(va)
     return make_group_heatmap_png(va, key, show_coverage=show_coverage)
+
 
 
 _DIALOG = getattr(st, "dialog", None) or getattr(st, "experimental_dialog", None)
@@ -606,44 +843,6 @@ def render_top20_table(va: dict, kind: str = "top") -> None:
     st.dataframe(styler, hide_index=True, use_container_width=True, height=min(40 + 35 * len(table), 760))
 
 
-
-# ----------------------------------------------------------------------------- outputs
-def _png_cache() -> dict:
-    return st.session_state.setdefault("_report_png_cache", {})
-
-
-def _png_key(va: dict, view_key: str, name_suffix: str, pick: str, coverage: bool) -> tuple:
-    return (st.session_state.get("_upload_fingerprint", "no_upload"), view_key, name_suffix,
-            str(va.get("analysis_date", "")), int(va.get("current_unique_tickets", 0)), pick, bool(coverage), ENGINE_VERSION)
-
-
-def _remember(cache: dict, key: tuple, value: bytes, limit: int = 40) -> bytes:
-    cache[key] = value
-    while len(cache) > limit:
-        cache.pop(next(iter(cache)))
-    return value
-
-
-def _download_button(png: bytes, pick: str, va: dict, view_key: str, name_suffix: str) -> None:
-    st.download_button(
-        label=f"↓  Download {REPORT_LABELS[pick]}", data=png,
-        file_name=f"{pick}_{view_key}{name_suffix}_{va['analysis_date'].isoformat()}.png",
-        mime="image/png", use_container_width=True, type="primary",
-        key=f"download_{pick}_{view_key}_{name_suffix}")
-
-
-def _share_on_demand(pick: str, va: dict, view_key: str, name_suffix: str, coverage: bool) -> None:
-    """The live table is already on screen; the share-ready image is only drawn when asked for."""
-    step(3, "Share it", "get a branded image to forward")
-    cache, key = _png_cache(), _png_key(va, view_key, name_suffix, pick, coverage)
-    if key in cache or st.button("↓  Get share-ready image", key=f"mkpng_{pick}_{view_key}_{name_suffix}",
-                                 use_container_width=True):
-        if key not in cache:
-            with st.spinner("Drawing image…"):
-                _remember(cache, key, _build_report_png(pick, va, coverage))
-        _download_button(cache[key], pick, va, view_key, name_suffix)
-
-
 def render_outputs(view_analysis: dict, view_key: str, name_suffix: str = "") -> None:
     if view_analysis["current_unique_tickets"] <= 0:
         st.info("No active pending calls match this selection. Try another franchise or executive.")
@@ -659,47 +858,93 @@ def render_outputs(view_analysis: dict, view_key: str, name_suffix: str = "") ->
         options.append("sa")          # SA productivity lives only under the Franchise view
     options.append("closure")         # Closure Progress vs the day's reference report (every tab)
 
-    st.caption("Pick a report. It is drawn on demand, usually in under a second.")
+    st.markdown(
+        '<div class="ready-line"><span class="ready-dot"></span> Pick a report - it is drawn on demand (under a second)</div>',
+        unsafe_allow_html=True,
+    )
     pick = st.radio("Report", options, format_func=REPORT_LABELS.get, horizontal=True,
                     key=f"report_pick_{view_key}_{name_suffix}", label_visibility="collapsed")
-    show_coverage = st.checkbox("Include coverage column", value=False, key=f"show_cov_{view_key}_{name_suffix}")
+    show_coverage = st.checkbox("Include coverage column", value=False,
+                                key=f"show_cov_{view_key}_{name_suffix}")
 
+    upload_fingerprint = st.session_state.get("_upload_fingerprint", "no_upload")
     if pick in {"executive", "franchise"}:
+        # Live table first (instant). The PNG is only drawn if you ask for it.
         render_interactive_heatmap(view_analysis, pick, view_key, name_suffix, show_coverage)
-        _share_on_demand(pick, view_analysis, view_key, name_suffix, show_coverage)
-        return
-    if pick == "top":
-        render_top20_table(view_analysis)
-        _share_on_demand(pick, view_analysis, view_key, name_suffix, False)
+        png_key = (upload_fingerprint, view_key, name_suffix, str(view_analysis.get("analysis_date", "")),
+                   int(view_analysis.get("current_unique_tickets", 0)), pick, bool(show_coverage), ENGINE_VERSION)
+        png_cache = st.session_state.setdefault("_report_png_cache", {})
+        if png_key in png_cache or st.button("↓  Create PNG to download", key=f"mkpng_{pick}_{view_key}_{name_suffix}"):
+            if png_key not in png_cache:
+                with st.spinner("Drawing image…"):
+                    png_cache[png_key] = _build_report_png(pick, view_analysis, show_coverage)
+            st.download_button(
+                label=f"↓  Download {REPORT_LABELS[pick]}", data=png_cache[png_key],
+                file_name=f"{pick}_{view_key}{name_suffix}_{view_analysis['analysis_date'].isoformat()}.png",
+                mime="image/png", use_container_width=True, type="primary",
+                key=f"download_{pick}_{view_key}_{name_suffix}")
         return
 
-    # Every other report is drawn straight away and cached for the session, so revisits are instant.
-    cache, key = _png_cache(), _png_key(view_analysis, view_key, name_suffix, pick, show_coverage)
+    if pick == "top":
+        # Live table first; the PNG is only drawn if you ask for it.
+        render_top20_table(view_analysis)
+        png_key = (upload_fingerprint, view_key, name_suffix, str(view_analysis.get("analysis_date", "")),
+                   int(view_analysis.get("current_unique_tickets", 0)), pick, False, ENGINE_VERSION)
+        png_cache = st.session_state.setdefault("_report_png_cache", {})
+        if png_key in png_cache or st.button("↓  Create PNG to download", key=f"mkpng_{pick}_{view_key}_{name_suffix}"):
+            if png_key not in png_cache:
+                with st.spinner("Drawing image…"):
+                    png_cache[png_key] = _build_report_png(pick, view_analysis, False)
+            st.download_button(
+                label=f"↓  Download {REPORT_LABELS[pick]}", data=png_cache[png_key],
+                file_name=f"{pick}_{view_key}{name_suffix}_{view_analysis['analysis_date'].isoformat()}.png",
+                mime="image/png", use_container_width=True, type="primary",
+                key=f"download_{pick}_{view_key}_{name_suffix}")
+        return
+
+    # Only the picked image is drawn; each one is cached for the session so revisits are instant.
+    cache_key = (upload_fingerprint, view_key, name_suffix, str(view_analysis.get("analysis_date", "")),
+                 int(view_analysis.get("current_unique_tickets", 0)), pick, bool(show_coverage), ENGINE_VERSION)
+    image_cache = st.session_state.setdefault("_report_png_cache", {})
     try:
-        png = cache[key] if key in cache else _remember(cache, key, _build_report_png(pick, view_analysis, show_coverage))
+        if cache_key not in image_cache:
+            image_cache[cache_key] = _build_report_png(pick, view_analysis, show_coverage)
+            while len(image_cache) > 40:
+                image_cache.pop(next(iter(image_cache)))
+        png = image_cache[cache_key]
     except Exception as exc:
         st.error(f"Could not draw {REPORT_LABELS[pick]} - {type(exc).__name__}: {exc}")
         st.exception(exc)
-        try:                               # never leave the page empty: fall back to the basic management summary
-            png, pick = brand_png(make_management_png(view_analysis)), "management"
-            st.info("Showing the basic Management Summary instead. Please send the error above so the report can be fixed.")
+        # Never leave the page empty: fall back to the original management summary.
+        try:
+            png = make_management_png(view_analysis)
+            pick = "management"
+            st.info("Showing the basic Management Summary instead. Please send the error above so the heatmap can be fixed.")
         except Exception as exc2:
             st.error(f"The basic Management Summary also failed - {type(exc2).__name__}: {exc2}")
             return
 
-    step(3, "Share it", "download the branded image or screenshot it")
-    _download_button(png, pick, view_analysis, view_key, name_suffix)
+    st.download_button(
+        label=f"↓  Download {REPORT_LABELS[pick]}",
+        data=png,
+        file_name=f"{pick}_{view_key}{name_suffix}_{view_analysis['analysis_date'].isoformat()}.png",
+        mime="image/png",
+        use_container_width=True,
+        type="primary",
+        key=f"download_{pick}_{view_key}_{name_suffix}",
+    )
     st.image(png, use_container_width=True)
 
 
-# ----------------------------------------------------------------------------- load the reports
 # The latest file of each report type is picked automatically (no confirmation step).
 reports: list[dict] = []
 errors: list[str] = []
 base_analysis = None
-status_message = ("Add at least one Pending Calls report above to see your views. Soft Closure and Customer "
-                  "Satisfaction reports can go in alongside it.")
+status_message = "Upload at least one Pending Calls report above to populate these views. Supporting Soft Closure and Customer Satisfaction reports can be uploaded alongside it."
 report_selection_orders: dict[str, int] = {}
+selected_analysis_date = None
+period_ambiguities: list[tuple[str, list[dict], int]] = []
+upload_fingerprint = "no_upload"
 
 if uploaded:
     # Cheap fingerprint from name + size + Streamlit's own file id; the bytes are hashed only once per upload.
@@ -718,78 +963,90 @@ if uploaded:
     with st.spinner("Reading files…"):
         reports, errors = cached_parse_reports(upload_fingerprint, uploaded)
 
-    pending_auto, _, _ = latest_candidates_for_type(reports, "pending_calls")
+    pending_auto, pending_candidates, pending_ambiguous = latest_candidates_for_type(reports, "pending_calls")
     if pending_auto is not None:
-        report_selection_orders["pending_calls"] = int(pending_auto["upload_order"])
-        selected_analysis_date = report_period_end_date(pending_auto)
-        # Latest available version of each supporting report as of the chosen pending snapshot's date;
-        # older files stay loaded for comparisons.
-        for report_type in ("customer_satisfaction", "calls_registered", "soft_closure"):
-            choice, _, _ = latest_candidates_for_type(reports, report_type, selected_analysis_date)
-            if choice is not None:
-                report_selection_orders[report_type] = int(choice["upload_order"])
+        selected_pending = pending_auto
+        report_selection_orders["pending_calls"] = int(selected_pending["upload_order"])
 
-        with st.spinner("Preparing your reports…"):
+        selected_analysis_date = report_period_end_date(selected_pending)
+        # Pick the latest available version of each supporting report as of the chosen
+        # pending snapshot's report date. Keep all older files loaded for comparisons.
+        type_labels = {
+            "customer_satisfaction": "Customer Satisfaction",
+            "calls_registered": "Calls Registered",
+            "soft_closure": "Soft Closure / Productivity",
+        }
+        for report_type in type_labels:
+            auto_choice, _cands, _amb = latest_candidates_for_type(reports, report_type, selected_analysis_date)
+            if auto_choice is not None:
+                report_selection_orders[report_type] = int(auto_choice["upload_order"])
+
+        with st.spinner("Generating reports…"):
             reports, errors, base_analysis, status_message = cached_analyze_selected(
-                upload_fingerprint, uploaded, tuple(sorted(report_selection_orders.items())),
-                selected_analysis_date.isoformat())
+                upload_fingerprint, uploaded, tuple(sorted(report_selection_orders.items())), selected_analysis_date.isoformat()
+            )
+
     elif reports:
-        status_message = ("Files were loaded, but no Pending Calls report was found. Please include a Pending Calls "
-                          "report; Soft Closure and Customer Satisfaction files are supporting reports.")
+        status_message = "Files were uploaded, but no Pending Calls report was detected. Please include a Pending Calls report; Soft Closure and Customer Satisfaction files are supporting reports."
     elif errors:
-        status_message = "None of the files could be read. Check the file formats and try again."
+        status_message = "None of the uploaded files could be read. Check the file formats and try again."
 
     if errors:
         with st.expander("Some files could not be read"):
             for issue in errors:
                 st.write(f"- {issue}")
 
+def _fmt_stamp(dt) -> str:
+    return f"{dt:%I:%M %p}".lstrip("0") + f" \u00a0·\u00a0 {dt:%d %b %Y} \u00a0·\u00a0 {dt:%A}"
 
-def _render_reference_heading(slot, analysis) -> None:
-    """Card under the header (IST): when the day's reference (baseline) report was uploaded."""
+
+def _render_reference_heading(slot, base_analysis) -> None:
+    """Heading under the title (IST): when the reference (the day's baseline report) was uploaded."""
+    from zoneinfo import ZoneInfo
+    ist = ZoneInfo("Asia/Kolkata")
     ref_txt = "No reference saved yet"
     try:
         import closure_progress as _cp
-        day = (_cp._report_day(analysis["current_pending_report"]) if analysis is not None
-               else pd.Timestamp.now(tz=IST).date().isoformat())
+        if base_analysis is not None:
+            day = _cp._report_day(base_analysis["current_pending_report"])
+        else:
+            day = pd.Timestamp.now(tz=ist).date().isoformat()
         saved = _cp.load_saved_baseline(day)
         if saved and saved.get("saved_at"):
             ts = pd.Timestamp(saved["saved_at"])
-            ts = ts.tz_convert(IST) if ts.tzinfo is not None else ts
+            if ts.tzinfo is None:   # older saves carry the server's own clock, not IST
+                from datetime import datetime as _dt
+                ts = ts.tz_localize(_dt.now().astimezone().tzinfo)
+            ts = ts.tz_convert(ist)
             ref_txt = f"{ts:%I:%M %p}".lstrip("0") + f" \u00a0·\u00a0 {ts:%d %b %Y} \u00a0·\u00a0 {ts:%A}"
     except Exception:
         pass
-    slot.markdown(f'<div class="sp-ref"><span>REFERENCE UPLOADED AT</span><div>{ref_txt}</div></div>',
-                  unsafe_allow_html=True)
-
-
-def _distinct_names(df: pd.DataFrame, column: str) -> list[str]:
-    if column not in df.columns:
-        return []
-    names = {s for s in (str(v).strip() for v in df[column].tolist()) if s and s.lower() not in {"nan", "none"}}
-    return sorted(names, key=str.casefold)
-
-
-def _active_scope(view: str) -> tuple[str, str]:
-    """(mode, selection) of the open tab, used by the add-on sections below the views."""
-    if view == "Franchise-wise" and st.session_state.get("selected_franchise"):
-        return "franchise", st.session_state["selected_franchise"]
-    if view == "Executive-wise" and st.session_state.get("selected_executive"):
-        return "executive", st.session_state["selected_executive"]
-    return "branch", ""
+    slot.markdown(
+        f"""
+        <div style="margin:2px 0 18px 0;padding:14px 20px;border-radius:14px;
+                    background:rgba(255,255,255,.05);border:1px solid rgba(255,255,255,.10);">
+          <div style="color:#FF737B;font-size:10px;font-weight:800;letter-spacing:.16em;">REFERENCE UPLOADED AT</div>
+          <div style="color:#F4F7FA;font-size:clamp(20px,3vw,27px);font-weight:800;line-height:1.2;margin-top:4px;">{ref_txt}</div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
 
 
 _render_reference_heading(ref_slot, base_analysis)
 
-# ----------------------------------------------------------------------------- Step 2: choose view
-step(2, "Choose your view")
-view_choice = st.radio("Report view", ["Branch-wise", "Franchise-wise", "Executive-wise"], horizontal=True,
-                       key="report_view_choice", label_visibility="collapsed")
+view_choice = st.radio(
+    "Report view",
+    ["Branch-wise", "Franchise-wise", "Executive-wise"],
+    horizontal=True,
+    key="report_view_choice",
+    label_visibility="collapsed",
+)
 
 if view_choice == "Branch-wise":
-    st.caption("Branch-level view · active pending calls ordered by Days Old, oldest first.")
+    st.caption("Branch-level view · Active pending calls ordered only by Days Old, oldest first.")
     if base_analysis is None:
-        st.info(status_message)
+        st.info(status_message or "Upload a Pending Calls report above to see the reports.")
     else:
         try:
             render_outputs(get_scoped_analysis(base_analysis, "branch"), "branch")
@@ -798,88 +1055,117 @@ if view_choice == "Branch-wise":
             st.exception(exc)
 
 elif view_choice == "Franchise-wise":
-    st.caption("Select one franchise to get a shareable update for its franchise group.")
+    st.caption("Select one franchise to generate a shareable update for its franchise group.")
     if base_analysis is None:
         st.info(status_message)
     else:
-        franchise_options = _distinct_names(base_analysis["priorities"], "Franchise Name")
+        active_queue = base_analysis["priorities"]
+        franchise_col = "Franchise Name" if "Franchise Name" in active_queue.columns else None
+        franchise_options = sorted(
+            {str(v).strip() for v in active_queue[franchise_col].tolist()
+             if str(v).strip() and str(v).strip().lower() not in {"nan", "none"}},
+            key=str.casefold,
+        ) if franchise_col else []
         if not franchise_options:
             st.warning("No franchise names were found in the active pending-call report.")
         else:
-            selected_franchise = st.selectbox("Select franchise", franchise_options, key="selected_franchise")
+            selected_franchise = st.selectbox(
+                "Select franchise", franchise_options, key="selected_franchise", label_visibility="visible"
+            )
             try:
                 franchise_analysis = get_scoped_analysis(base_analysis, "franchise", selected_franchise)
-                summary = franchise_analysis["scope_summary"]
-                st.caption(f"{franchise_analysis['current_unique_tickets']:,} active pending tickets · "
-                           f"{summary['aged_over_2']:,} aged over 2 days · {summary['aged_7_plus']:,} aged 7+ days")
-                st.caption("Daily Service Ambassador productivity counts distinct resolved/closed tickets with a valid "
-                           "closure timestamp on today's date; target is 6 calls per observed SA.")
+                st.caption(
+                    f"{franchise_analysis['current_unique_tickets']:,} active pending tickets · "
+                    f"{franchise_analysis['scope_summary']['aged_over_2']:,} aged over 2 days · "
+                    f"{franchise_analysis['scope_summary']['aged_7_plus']:,} aged 7+ days"
+                )
+                st.caption(
+                    "Daily Service Ambassador productivity counts distinct resolved/closed tickets "
+                    "with a valid closure timestamp on today's date; target is 6 calls per observed SA."
+                )
                 render_outputs(franchise_analysis, "franchise", safe_filename(selected_franchise))
             except Exception as exc:
-                st.error(f"Could not generate the selected franchise view ({type(exc).__name__}). Try re-loading the "
-                         "source reports, or check the app logs for details.")
+                st.error(f"Could not generate the selected franchise view ({type(exc).__name__}). Try clearing/re-uploading the source reports, or check the app logs for details.")
 
 else:
-    st.caption("Select your name to get a personal view across all franchises assigned to you.")
+    st.caption("Select your name to generate a personal view across all franchises assigned to you.")
     if base_analysis is None:
         st.info(status_message)
     else:
-        executive_options = _distinct_names(base_analysis["priorities"], "Service Executive Name")
+        active_queue = base_analysis["priorities"]
+        executive_col = "Service Executive Name" if "Service Executive Name" in active_queue.columns else None
+        executive_options = sorted(
+            {str(v).strip() for v in active_queue[executive_col].tolist()
+             if str(v).strip() and str(v).strip().lower() not in {"nan", "none"}},
+            key=str.casefold,
+        ) if executive_col else []
         if not executive_options:
             st.warning("No service executive names were found in the active pending-call report.")
         else:
-            selected_executive = st.selectbox("Select service executive", executive_options, key="selected_executive")
+            selected_executive = st.selectbox(
+                "Select service executive", executive_options, key="selected_executive", label_visibility="visible"
+            )
             try:
                 executive_analysis = get_scoped_analysis(base_analysis, "executive", selected_executive)
                 exec_franchises = executive_analysis["franchise_summary"]
-                franchise_count = (int(exec_franchises["Franchise"].nunique())
-                                   if not exec_franchises.empty and "Franchise" in exec_franchises.columns else 0)
-                st.caption(f"{executive_analysis['current_unique_tickets']:,} active pending tickets across "
-                           f"{franchise_count:,} franchise(s) · "
-                           f"{executive_analysis['scope_summary']['aged_7_plus']:,} aged 7+ days")
+                franchise_count = int(exec_franchises["Franchise"].nunique()) if not exec_franchises.empty and "Franchise" in exec_franchises.columns else 0
+                st.caption(
+                    f"{executive_analysis['current_unique_tickets']:,} active pending tickets across "
+                    f"{franchise_count:,} franchise(s) · "
+                    f"{executive_analysis['scope_summary']['aged_7_plus']:,} aged 7+ days"
+                )
                 render_outputs(executive_analysis, "executive", safe_filename(selected_executive))
             except Exception as exc:
-                st.error(f"Could not generate the selected executive view ({type(exc).__name__}). "
-                         "Try a different selection or check the app logs for details.")
+                st.error(f"Could not generate the selected executive view ({type(exc).__name__}). Try a different selection or check the app logs for details.")
 
 
-# ----------------------------------------------------------------------------- add-ons (read-only, isolated)
-def _run_addon(title: str, render) -> None:
-    """Add-on sections can never break the views above: any failure is shown as a small note."""
-    try:
-        render()
-    except Exception as exc:
-        st.caption(f"{title} is unavailable ({type(exc).__name__}: {exc}).")
-        with st.expander(f"{title} error details"):
-            st.code(traceback.format_exc())
 
-
-def _problem_finder() -> None:
-    from problem_finder import render_problem_finder
-    mode, selection = _active_scope(view_choice)
-    branch = get_scoped_analysis(base_analysis, "branch")
-    view = branch if mode == "branch" else get_scoped_analysis(base_analysis, mode, selection)
-    render_problem_finder(st, view, branch)
-
-
-def _closure_progress() -> None:
-    from closure_progress import render_closure_progress
-    mode, selection = _active_scope(view_choice)
-    render_closure_progress(st, base_analysis, mode, selection)
-
-
+# Problem Finder add-on: button-triggered, read-only, isolated so it can never break the views above.
 if base_analysis is not None:
-    _run_addon("Problem Finder", _problem_finder)
-    _run_addon("Closure progress", _closure_progress)
+    try:
+        from problem_finder import render_problem_finder
+        # Follow the open tab: branch, the selected franchise, or the selected executive.
+        _pf_mode, _pf_sel = "branch", ""
+        if view_choice == "Franchise-wise" and st.session_state.get("selected_franchise"):
+            _pf_mode, _pf_sel = "franchise", st.session_state["selected_franchise"]
+        elif view_choice == "Executive-wise" and st.session_state.get("selected_executive"):
+            _pf_mode, _pf_sel = "executive", st.session_state["selected_executive"]
+        _pf_branch = get_scoped_analysis(base_analysis, "branch")
+        _pf_view = _pf_branch if _pf_mode == "branch" else get_scoped_analysis(base_analysis, _pf_mode, _pf_sel)
+        render_problem_finder(st, _pf_view, _pf_branch)
+    except Exception as _pf_exc:
+        import traceback as _tb
+        st.caption(f"Problem Finder is unavailable ({type(_pf_exc).__name__}: {_pf_exc}).")
+        with st.expander("Problem Finder error details"):
+            st.code(_tb.format_exc())
 
-# Refresh the reference card now that the add-on above has saved the day's reference.
+# Closure Progress add-on: first Pending report = reference, later reports show closure improvement.
+# Read-only and isolated, so it can never break the views above.
+if base_analysis is not None:
+    try:
+        from closure_progress import render_closure_progress
+        # Follow the open tab: whole branch, the selected franchise, or the selected executive.
+        _cp_mode, _cp_sel = "branch", ""
+        if view_choice == "Franchise-wise" and st.session_state.get("selected_franchise"):
+            _cp_mode, _cp_sel = "franchise", st.session_state["selected_franchise"]
+        elif view_choice == "Executive-wise" and st.session_state.get("selected_executive"):
+            _cp_mode, _cp_sel = "executive", st.session_state["selected_executive"]
+        render_closure_progress(st, base_analysis, _cp_mode, _cp_sel)
+    except Exception as _cp_exc:
+        import traceback as _tb
+        st.caption(f"Closure progress is unavailable ({type(_cp_exc).__name__}: {_cp_exc}).")
+        with st.expander("Closure progress error details"):
+            st.code(_tb.format_exc())
+
+# Refresh the top heading now that the reference (saved by the add-on above) is known.
 _render_reference_heading(ref_slot, base_analysis)
 
-# Reset reference button beside the card (drawn once, after the add-on has saved the day's reference).
+# Reset reference button beside the heading (drawn once, after the add-on above has saved the day's reference).
 try:
     import closure_progress as _cp_ref
+    from zoneinfo import ZoneInfo as _ZI
     _ref_day = (_cp_ref._report_day(base_analysis["current_pending_report"]) if base_analysis is not None
-                else pd.Timestamp.now(tz=IST).date().isoformat())
+                else pd.Timestamp.now(tz=_ZI("Asia/Kolkata")).date().isoformat())
     if _cp_ref.load_saved_baseline(_ref_day):
         with ref_reset_col:
             if st.session_state.get("_ref_reset_confirm"):
@@ -901,12 +1187,18 @@ _tm = st.session_state.get("_timings")
 if _tm:
     st.caption("⏱ last timings (s): " + " · ".join(f"{k} {v}" for k, v in _tm.items()))
 
+# Persistent prototype disclaimer at the bottom of every view.
 st.markdown(
-    f"""
-    <div class="sp-foot">
-      {APP_TITLE} is a prototype by Vishrut under the <strong>“To Branch With Love”</strong> project.
-      <br>Figures come from the reports you load; please check important numbers against the source reports.
+    """
+    <div style="margin-top:2.8rem; padding:1rem 1.2rem; border-top:1px solid #344657;
+                color:#B3C0CC; font-family:Arial, sans-serif; font-size:12px;
+                line-height:1.6; text-align:center;">
+      <span style="color:#EDF2F7; font-weight:700; letter-spacing:.04em;">PROTOTYPE DISCLAIMER</span>
+      <span style="padding:0 .45rem; color:#D6424E;">·</span>
+      This Service Operations Intelligence tool is a prototype developed by Vishrut
+      under the <strong style="color:#F3F6F9;">“To Branch With Love”</strong> project.
     </div>
+
     """,
     unsafe_allow_html=True,
 )
