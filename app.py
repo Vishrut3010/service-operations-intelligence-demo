@@ -960,8 +960,11 @@ if uploaded:
     upload_fingerprint = fp_memo[quick_key]
     st.session_state["_upload_fingerprint"] = upload_fingerprint
 
+    import time as _tm_mod
+    _t_read = _tm_mod.perf_counter()
     with st.spinner("Reading files…"):
         reports, errors = cached_parse_reports(upload_fingerprint, uploaded)
+    st.session_state.setdefault("_timings", {})["read files"] = round(_tm_mod.perf_counter() - _t_read, 2)
 
     pending_auto, pending_candidates, pending_ambiguous = latest_candidates_for_type(reports, "pending_calls")
     if pending_auto is not None:
@@ -981,10 +984,12 @@ if uploaded:
             if auto_choice is not None:
                 report_selection_orders[report_type] = int(auto_choice["upload_order"])
 
+        _t_an = _tm_mod.perf_counter()
         with st.spinner("Generating reports…"):
             reports, errors, base_analysis, status_message = cached_analyze_selected(
                 upload_fingerprint, uploaded, tuple(sorted(report_selection_orders.items())), selected_analysis_date.isoformat()
             )
+        st.session_state["_timings"]["analyse"] = round(_tm_mod.perf_counter() - _t_an, 2)
 
     elif reports:
         status_message = "Files were uploaded, but no Pending Calls report was detected. Please include a Pending Calls report; Soft Closure and Customer Satisfaction files are supporting reports."
