@@ -843,6 +843,52 @@ def render_top20_table(va: dict, kind: str = "top") -> None:
     st.dataframe(styler, hide_index=True, use_container_width=True, height=min(40 + 35 * len(table), 760))
 
 
+def _build_scope_excel(va: dict) -> bytes:
+    """Excel for the CURRENT selection only (branch / franchise / executive):
+    Summary, Aged >2 Days (oldest first) and Current Pending (all, oldest first)."""
+    pending = va["priorities"].copy()
+    if "Days Old" in pending.columns:
+        pending["Days Old"] = pd.to_numeric(pending["Days Old"], errors="coerce").fillna(0).astype(int)
+        pending = pending.sort_values("Days Old", ascending=False, kind="stable").reset_index(drop=True)
+        aged = pending.loc[pending["Days Old"] > 2].reset_index(drop=True)
+    else:
+        aged = pending.iloc[0:0].copy()
+    if "Order" in pending.columns:
+        pending["Order"] = range(1, len(pending) + 1)
+    if "Order" in aged.columns:
+        aged["Order"] = range(1, len(aged) + 1)
+
+    days = pending["Days Old"] if "Days Old" in pending.columns else pd.Series(dtype=int)
+    summary = pd.DataFrame([
+        {"Item": "View", "Value": va.get("scope_label", "")},
+        {"Item": "Analysis date", "Value": str(va.get("analysis_date", ""))},
+        {"Item": "Total pending calls", "Value": int(len(pending))},
+        {"Item": "Aged >2 days", "Value": int((days > 2).sum())},
+        {"Item": "Aged >3 days", "Value": int((days > 3).sum())},
+        {"Item": "Aged 7+ days", "Value": int((days >= 7).sum())},
+    ])
+
+    buf = io.BytesIO()
+    with pd.ExcelWriter(buf, engine="xlsxwriter", datetime_format="dd-mmm-yyyy hh:mm",
+                        date_format="dd-mmm-yyyy") as writer:
+        hdr = writer.book.add_format({"bold": True, "font_color": "white", "bg_color": "#12304A",
+                                      "text_wrap": True, "valign": "vcenter"})
+        for name, df in (("Summary", summary), ("Aged >2 Days", aged), ("Current Pending", pending)):
+            df = df.copy()
+            if df.empty and not len(df.columns):
+                df = pd.DataFrame({"Note": ["No calls for this selection."]})
+            df.to_excel(writer, sheet_name=name, index=False)
+            ws = writer.sheets[name]
+            for c, col in enumerate(df.columns):
+                ws.write(0, c, str(col), hdr)
+                vals = [len(clean_text(v)) for v in df[col].head(500)] if len(df) else []
+                ws.set_column(c, c, min(max([len(str(col))] + vals) + 2, 45))
+            ws.freeze_panes(1, 0)
+            if name != "Summary" and len(df.columns):
+                ws.autofilter(0, 0, max(1, len(df)), len(df.columns) - 1)
+    return buf.getvalue()
+
+
 def render_outputs(view_analysis: dict, view_key: str, name_suffix: str = "") -> None:
     if view_analysis["current_unique_tickets"] <= 0:
         st.info("No active pending calls match this selection. Try another franchise or executive.")
@@ -866,6 +912,19 @@ def render_outputs(view_analysis: dict, view_key: str, name_suffix: str = "") ->
                     key=f"report_pick_{view_key}_{name_suffix}", label_visibility="collapsed")
     show_coverage = st.checkbox("Include coverage column", value=False,
                                 key=f"show_cov_{view_key}_{name_suffix}")
+
+    if pick != "closure":   # Closure Progress has its own Excel download
+        try:
+            st.download_button(
+                label="↓  Download as Excel (this selection)",
+                data=_build_scope_excel(view_analysis),
+                file_name=f"pending_{view_key}{name_suffix}_{view_analysis['analysis_date'].isoformat()}.xlsx",
+                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                use_container_width=True,
+                key=f"download_xlsx_{view_key}_{name_suffix}",
+            )
+        except Exception as exc:
+            st.caption(f"Excel download unavailable ({type(exc).__name__}).")
 
     upload_fingerprint = st.session_state.get("_upload_fingerprint", "no_upload")
     if pick in {"executive", "franchise"}:
