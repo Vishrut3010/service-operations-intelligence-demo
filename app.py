@@ -868,24 +868,27 @@ def _build_scope_excel(va: dict) -> bytes:
         {"Item": "Aged 7+ days", "Value": int((days >= 7).sum())},
     ])
 
+    from openpyxl.styles import Font, PatternFill, Alignment
+    from openpyxl.utils import get_column_letter
+
     buf = io.BytesIO()
-    with pd.ExcelWriter(buf, engine="xlsxwriter", datetime_format="dd-mmm-yyyy hh:mm",
-                        date_format="dd-mmm-yyyy") as writer:
-        hdr = writer.book.add_format({"bold": True, "font_color": "white", "bg_color": "#12304A",
-                                      "text_wrap": True, "valign": "vcenter"})
+    with pd.ExcelWriter(buf, engine="openpyxl") as writer:
         for name, df in (("Summary", summary), ("Aged >2 Days", aged), ("Current Pending", pending)):
             df = df.copy()
             if df.empty and not len(df.columns):
                 df = pd.DataFrame({"Note": ["No calls for this selection."]})
             df.to_excel(writer, sheet_name=name, index=False)
             ws = writer.sheets[name]
-            for c, col in enumerate(df.columns):
-                ws.write(0, c, str(col), hdr)
+            for c, col in enumerate(df.columns, start=1):
+                cell = ws.cell(row=1, column=c)
+                cell.font = Font(bold=True, color="FFFFFF")
+                cell.fill = PatternFill("solid", fgColor="12304A")
+                cell.alignment = Alignment(wrap_text=True, vertical="center")
                 vals = [len(clean_text(v)) for v in df[col].head(500)] if len(df) else []
-                ws.set_column(c, c, min(max([len(str(col))] + vals) + 2, 45))
-            ws.freeze_panes(1, 0)
+                ws.column_dimensions[get_column_letter(c)].width = min(max([len(str(col))] + vals) + 2, 45)
+            ws.freeze_panes = "A2"
             if name != "Summary" and len(df.columns):
-                ws.autofilter(0, 0, max(1, len(df)), len(df.columns) - 1)
+                ws.auto_filter.ref = ws.dimensions
     return buf.getvalue()
 
 
