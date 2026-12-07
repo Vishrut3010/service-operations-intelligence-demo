@@ -859,6 +859,25 @@ def _build_scope_excel(va: dict) -> bytes:
         aged["Order"] = range(1, len(aged) + 1)
 
     days = pending["Days Old"] if "Days Old" in pending.columns else pd.Series(dtype=int)
+
+    def _front(df):
+        """Days Old and Repeat Call right after Order; drop their duplicate source columns."""
+        df = df.copy()
+        flag = next((c for c in ("Is Repeat Call", "Repeat Call Flag", "repeatcall flag") if c in df.columns), None)
+        if flag:
+            df["Repeat Call"] = ["Yes" if clean_text(v).lower() in {"true", "x", "yes", "y", "1"} else "No"
+                                 for v in df[flag]]
+        drop = [c for c in df.columns
+                if (str(c).strip().lower() == "days old" and c != "Days Old" and "Days Old" in df.columns)
+                or c in ("Is Repeat Call", "Repeat Call Flag", "repeatcall flag")]
+        df = df.drop(columns=drop)
+        first = [c for c in ("Order", "Days Old", "Repeat Call", "Ticket No") if c in df.columns]
+        return df[first + [c for c in df.columns if c not in first]]
+
+    keep = ["Order", "Days Old", "Repeat Call", "Ticket No", "Customer Code", "Customer Name", "Call Type",
+            "Model", "Serial Number", "Machine Status", "Technician Name", "Pending Reason", "Status"]
+    aged, pending = (d[[c for c in keep if c in d.columns]] for d in (_front(aged), _front(pending)))
+    aged, pending = (d.assign(Remarks="") for d in (aged, pending))   # blank column to type in
     summary = pd.DataFrame([
         {"Item": "View", "Value": va.get("scope_label", "")},
         {"Item": "Analysis date", "Value": str(va.get("analysis_date", ""))},
@@ -882,10 +901,23 @@ def _build_scope_excel(va: dict) -> bytes:
             for c, col in enumerate(df.columns, start=1):
                 cell = ws.cell(row=1, column=c)
                 cell.font = Font(bold=True, color="FFFFFF")
-                cell.fill = PatternFill("solid", fgColor="12304A")
+                cell.fill = PatternFill("solid", fgColor="000000")
                 cell.alignment = Alignment(wrap_text=True, vertical="center")
                 vals = [len(clean_text(v)) for v in df[col].head(500)] if len(df) else []
                 ws.column_dimensions[get_column_letter(c)].width = min(max([len(str(col))] + vals) + 2, 45)
+            # Heat map on the age cells (same scale as the Top 20 table): green = newer, red = older.
+            if name != "Summary":
+                for c, col in enumerate(df.columns, start=1):
+                    if str(col).strip().lower() != "days old":
+                        continue
+                    for r, age in enumerate(pd.to_numeric(df[col], errors="coerce"), start=2):
+                        if pd.isna(age):
+                            continue
+                        colour = _scale_color(float(age), 0.0, 3.0, 7.0, False)
+                        if colour:
+                            ws.cell(row=r, column=c).fill = PatternFill("solid", fgColor=colour.lstrip("#"))
+            if "Remarks" in df.columns:
+                ws.column_dimensions[get_column_letter(df.columns.get_loc("Remarks") + 1)].width = 40
             ws.freeze_panes = "A2"
             if name != "Summary" and len(df.columns):
                 ws.auto_filter.ref = ws.dimensions
