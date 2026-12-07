@@ -887,7 +887,8 @@ def _build_scope_excel(va: dict) -> bytes:
         {"Item": "Aged 7+ days", "Value": int((days >= 7).sum())},
     ])
 
-    from openpyxl.styles import Font, PatternFill, Alignment
+    from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
+    from openpyxl.worksheet.table import Table, TableStyleInfo
     from openpyxl.utils import get_column_letter
 
     buf = io.BytesIO()
@@ -919,8 +920,22 @@ def _build_scope_excel(va: dict) -> bytes:
             if "Remarks" in df.columns:
                 ws.column_dimensions[get_column_letter(df.columns.get_loc("Remarks") + 1)].width = 40
             ws.freeze_panes = "A2"
-            if name != "Summary" and len(df.columns):
-                ws.auto_filter.ref = ws.dimensions
+            # Repeat calls marked "Yes" in red.
+            if "Repeat Call" in df.columns:
+                c = df.columns.get_loc("Repeat Call") + 1
+                for r, flag in enumerate(df["Repeat Call"], start=2):
+                    if flag == "Yes":
+                        ws.cell(row=r, column=c).fill = PatternFill("solid", fgColor="F8696B")
+            # Real Excel table (filter/sort buttons), thin black grid, no blue banding.
+            last_row = max(len(df) + 1, 2)      # a table needs at least one row under the header
+            edge = Side(style="thin", color="000000")
+            for row in ws.iter_rows(min_row=1, max_row=last_row, max_col=len(df.columns)):
+                for cell in row:
+                    cell.border = Border(left=edge, right=edge, top=edge, bottom=edge)
+            table = Table(displayName=f"Table{list(writer.sheets).index(name) + 1}",
+                          ref=f"A1:{get_column_letter(len(df.columns))}{last_row}")
+            table.tableStyleInfo = TableStyleInfo(name="TableStyleLight1", showRowStripes=False)
+            ws.add_table(table)
     return buf.getvalue()
 
 
