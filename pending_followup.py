@@ -84,6 +84,10 @@ def mark_workbook(raw: bytes, filename: str, base_analysis, franchise: str) -> d
     green, pending, owners, sheets = {}, set(), Counter(), []
     solid = PatternFill("solid", fgColor=GREEN)
 
+    # Website counts cover >2 days calls only: the "Aged >2 Days" sheet, else rows with Days Old > 2.
+    aged_sheets = {n for n in wb.sheetnames if "aged" in n.lower() and "2" in n}
+    seen = has_days = False
+
     for ws in wb.worksheets:
         header = _find_header(values[ws.title])
         if not header:
@@ -93,6 +97,8 @@ def mark_workbook(raw: bytes, filename: str, base_analysis, franchise: str) -> d
         first, last, end_row = _bounds(ws, header_row, tcol)
         fcol = next((c.column for c in vs[header_row] if E.norm(c.value) in FRANCHISE_HEADERS), None)
         sheets.append(ws.title)
+        acol = next((c.column for c in vs[header_row] if E.norm(c.value) == "daysold"), None)
+        has_days = has_days or acol is not None
         for r in range(header_row + 1, end_row + 1):
             ticket = _ticket(vs.cell(r, tcol).value)
             if not ticket or ticket in TICKET_HEADERS:
@@ -104,13 +110,18 @@ def mark_workbook(raw: bytes, filename: str, base_analysis, franchise: str) -> d
             reason = ("Cancellation / soft-closure verification" if ticket in cancelled else
                       "Soft-closed" if ticket in soft else
                       "Not in pending report" if ticket not in now else None)
+            seen = True
+            age = pd.to_numeric(vs.cell(r, acol).value, errors="coerce") if acol else None
+            counted = ws.title in aged_sheets if aged_sheets else (acol is None or age > 2)
             cells = [ws.cell(r, c) for c in range(first, last + 1)]
             if reason:
-                green[ticket] = reason
+                if counted:
+                    green[ticket] = reason
                 for cell in cells:
                     cell.fill = solid
             else:
-                pending.add(ticket)
+                if counted:
+                    pending.add(ticket)
                 # A call that was green earlier but is pending again loses the green.
                 for cell in cells:
                     if str(cell.fill.fgColor.rgb).endswith(GREEN):
@@ -118,12 +129,12 @@ def mark_workbook(raw: bytes, filename: str, base_analysis, franchise: str) -> d
 
     if not sheets:
         raise ValueError("No 'Ticket No' column was found in this sheet.")
-    if not green and not pending:
+    if not seen:
         raise ValueError(f"No calls for {franchise} were found in this sheet.")
     out = io.BytesIO()
     wb.save(out)
     elsewhere = sum(1 for _, f in owners if f and f != target)
-    return {"data": out.getvalue(), "green": green, "pending": len(pending), "sheets": sheets,
+    return {"data": out.getvalue(), "green": green, "pending": len(pending), "sheets": sheets, "has_days": bool(aged_sheets) or has_days,
             "wrong_franchise": bool(owners) and elsewhere > len(owners) / 2,
             "none_now": target not in set(now.values())}
 
@@ -157,9 +168,11 @@ def render_pending_followup(st, base_analysis) -> None:
             return
 
     a, b, c = st.columns(3)
-    a.metric("Calls in old sheet", len(res["green"]) + res["pending"])
+    a.metric("Calls >2 days in old sheet", len(res["green"]) + res["pending"])
     b.metric("Marked green", len(res["green"]))
     c.metric("Still pending", res["pending"])
+    if not res["has_days"]:
+        st.warning("No 'Aged >2 Days' sheet or 'Days Old' column was found, so all calls are counted.")
     if res["green"]:
         st.dataframe(pd.DataFrame(list(res["green"].items()), columns=["Ticket No", "Why green"]),
                      hide_index=True, use_container_width=True)
