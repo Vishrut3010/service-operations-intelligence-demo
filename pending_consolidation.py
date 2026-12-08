@@ -122,7 +122,9 @@ def _text(value) -> str:
 FIELDS = {"Days Old": "daysold", "Repeat Call": "repeatcall", "Customer Name": "customername",
           "Model": "model", "Technician Name": "technicianname", "Pending Reason": "pendingreason",
           "Remarks": "remarks", "Part": "column1", "Part Code": "column2", "Order No": "column3",
-          "Order Date": "column4"}
+          "Order Date": "column4", "Indent Generated": "indentgenerated"}
+# New "Aged >2 Days" sheets carry named indent columns; older sheets used Column1..Column4.
+ALT_KEYS = {"Part Code": "partcode", "Order Date": "indentdate"}
 
 
 def read_sheets(files) -> tuple:
@@ -153,8 +155,9 @@ def read_sheets(files) -> tuple:
                     or franchise_from_name(name)
                 rec["green"] |= str(ws.cell(r, tcol).fill.fgColor.rgb).endswith(GREEN)
                 for label, key in FIELDS.items():
-                    if key in heads and not rec.get(label):
-                        rec[label] = _text(ws.cell(r, heads[key]).value)
+                    for k in (ALT_KEYS.get(label), key):
+                        if k in heads and not rec.get(label):
+                            rec[label] = _text(ws.cell(r, heads[k]).value)
         if not found:
             problems.append(f"{name}: no 'Ticket No' column with calls was found.")
     return calls, problems
@@ -230,10 +233,10 @@ def to_excel(tables: dict) -> bytes:
     for category in CATEGORIES + [CLOSED]:
         if category == UNREACHED and not tables[category]:
             continue
-        extra = ["Part", "Part Code", "Order No", "Order Date"] if category == SPARE else []
+        extra = ["Indent Generated", "Part", "Part Code", "Order No", "Order Date"] if category == SPARE else []
         ws = wb.create_sheet(category)
         _write(ws, base + extra, [[r.get(h, "") for h in base + extra] for r in tables[category]],
-               widths + [22, 20, 16, 14][:len(extra)])
+               widths + [16, 22, 20, 16, 14][:len(extra)])
         ws.auto_filter.ref = ws.dimensions
         for line in ws.iter_rows(min_row=2):
             if line[2].value == "Yes":

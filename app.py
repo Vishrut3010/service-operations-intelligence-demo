@@ -843,6 +843,9 @@ def render_top20_table(va: dict, kind: str = "top") -> None:
     st.dataframe(styler, hide_index=True, use_container_width=True, height=min(40 + 35 * len(table), 760))
 
 
+INDENT_COLUMNS = ["Indent Generated", "Part Code", "Indent Date"]
+
+
 def _build_scope_excel(va: dict) -> bytes:
     """Excel for the CURRENT selection only (branch / franchise / executive):
     Summary, Aged >2 Days (oldest first) and Current Pending (all, oldest first)."""
@@ -878,6 +881,8 @@ def _build_scope_excel(va: dict) -> bytes:
             "Model", "Serial Number", "Machine Status", "Technician Name", "Pending Reason", "Status"]
     aged, pending = (d[[c for c in keep if c in d.columns]] for d in (_front(aged), _front(pending)))
     aged, pending = (d.assign(Remarks="") for d in (aged, pending))   # blank column to type in
+    for col in INDENT_COLUMNS:                                         # indent entry, >2 days calls only
+        aged[col] = ""
     summary = pd.DataFrame([
         {"Item": "View", "Value": va.get("scope_label", "")},
         {"Item": "Analysis date", "Value": str(va.get("analysis_date", ""))},
@@ -917,6 +922,20 @@ def _build_scope_excel(va: dict) -> bytes:
                         colour = _scale_color(float(age), 0.0, 3.0, 7.0, False)
                         if colour:
                             ws.cell(row=r, column=c).fill = PatternFill("solid", fgColor=colour.lstrip("#"))
+            if name == "Aged >2 Days" and "Indent Generated" in df.columns:
+                from openpyxl.worksheet.datavalidation import DataValidation
+                n = max(len(df), 1) + 1
+                ic = get_column_letter(df.columns.get_loc("Indent Generated") + 1)
+                dc = get_column_letter(df.columns.get_loc("Indent Date") + 1)
+                pc = get_column_letter(df.columns.get_loc("Part Code") + 1)
+                yn = DataValidation(type="list", formula1='"Yes,No"', allow_blank=True)
+                ws.add_data_validation(yn)
+                yn.add(f"{ic}2:{ic}{n}")
+                for r in range(2, n + 1):
+                    ws[f"{dc}{r}"].number_format = "dd.mm.yyyy"
+                    ws[f"{pc}{r}"].number_format = "@"
+                for col, width in (("Indent Generated", 16), ("Part Code", 20), ("Indent Date", 14)):
+                    ws.column_dimensions[get_column_letter(df.columns.get_loc(col) + 1)].width = width
             if "Remarks" in df.columns:
                 ws.column_dimensions[get_column_letter(df.columns.get_loc("Remarks") + 1)].width = 40
             ws.freeze_panes = "A2"
