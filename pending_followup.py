@@ -15,7 +15,7 @@ import service_ops_engine_v3 as E
 
 GREEN = "00B050"
 TICKET_HEADERS = {"ticketno", "ticketnumber", "ticket"}
-FRANCHISE_HEADERS = {"franchisename", "franchise"}
+FRANCHISE_HEADERS = {"franchisename", "frname"}   # name columns only, never codes
 
 
 def _ticket(value) -> str:
@@ -27,7 +27,7 @@ def _ticket(value) -> str:
 def _franchise_map(report) -> dict:
     """{ticket: normalised franchise} for every row of one report."""
     df = report.get("df", pd.DataFrame())
-    tcol, fcol = E.get_ticket_col(df), E.find_col(df, ["Franchise Name", "Franchise"])
+    tcol, fcol = E.get_ticket_col(df), E.find_col(df, ["Franchise Name", "FrName"])
     if not tcol:
         return {}
     names = df[fcol] if fcol else [""] * len(df)
@@ -39,7 +39,7 @@ def franchise_options(base_analysis) -> list:
     found = {}
     for report in base_analysis["reports"]:
         df = report.get("df", pd.DataFrame())
-        col = E.find_col(df, ["Franchise Name", "Franchise"])
+        col = E.find_col(df, ["Franchise Name", "FrName"])
         for value in (df[col] if col else []):
             name = E.clean_text(value)
             if name and name.lower() not in {"nan", "none"}:
