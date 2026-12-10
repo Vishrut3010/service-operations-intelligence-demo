@@ -4,7 +4,7 @@ Downloadable as Excel (heatmap colours + the list of closed calls) and as a PNG.
 
 Add-on, like pending_followup.py: it only READS what the engine already produced (base_analysis) and uses
 the SAME closure source and exclusions as the "Closures" column of the heatmaps, so the totals match:
-  - Soft Closure report, latest closure day in the file (else the Calls Registered fallback),
+  - Soft Closure report, calls closed TODAY only (the day of the Pending Calls report; else Calls Registered),
   - Courtesy Visit / Mandatory Calls left out, excluded executives left out, one row per ticket.
 """
 from __future__ import annotations
@@ -40,13 +40,21 @@ def closure_events(analysis: Dict[str, Any]) -> Dict[str, Any]:
     """One row per closed ticket of the closure day: Franchise, Ticket No, Technician, Closed At, Slot."""
     out: Dict[str, Any] = {"frame": None, "day": None, "source": "", "no_time": False, "message": ""}
     ts = None
-    done, cday = E._bot_soft_closure_rows(analysis)
+    day = analysis.get("analysis_date")                       # "today" = the day of the Pending Calls report
+    done, latest = E._bot_soft_closure_rows(analysis, all_days=True)
     if done is not None:
-        day, source = cday, "Soft Closure report"
+        source = "Soft Closure report"
         col = E.find_col(done, SOFT_DATE_ALIASES)
         ts = E._valid_datetime_series(done[col]) if (col and not done.empty) else None
+        if ts is not None:
+            today = ts.dt.normalize().eq(pd.Timestamp(day))      # today's closures only
+            if not today.any():
+                last = ts.max()
+                out["message"] = (f"No calls were closed on {pd.Timestamp(day):%d %b %Y} in the Soft Closure report"
+                                  + (f" (its latest closure is {last:%d %b %Y})." if pd.notna(last) else "."))
+                return out
+            done, ts = done.loc[today], ts.loc[today]
     else:
-        day = analysis.get("analysis_date")
         orders = analysis.get("selected_report_orders", {}) or {}
         src, _ = E._productivity_source_for_date(analysis.get("reports", []), day,
                                                  orders.get("soft_closure"), orders.get("calls_registered"))
