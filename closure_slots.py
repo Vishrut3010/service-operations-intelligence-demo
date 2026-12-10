@@ -4,7 +4,8 @@ Downloadable as Excel (heatmap colours + the list of closed calls) and as a PNG.
 
 Add-on, like pending_followup.py: it only READS what the engine already produced (base_analysis) and uses
 the SAME closure source and exclusions as the "Closures" column of the heatmaps, so the totals match:
-  - Soft Closure report, calls closed TODAY only (the day of the Pending Calls report; else Calls Registered),
+  - calls whose Soft Closure Date is TODAY (the day of the Pending Calls report), from the Soft Closure report,
+    else from Calls Registered,
   - Courtesy Visit / Mandatory Calls left out, excluded executives left out, one row per ticket.
 """
 from __future__ import annotations
@@ -36,6 +37,27 @@ def _slot_of(ts: pd.Timestamp) -> str:
     return OUTSIDE
 
 
+def _soft_closed_today(df: pd.DataFrame, day):
+    """Calls Registered fallback: calls whose SOFT CLOSURE DATE is today. A call soft-closed on an earlier day
+    and hard-closed (CLOSED TIME) today is NOT a closure of today, so CLOSED TIME is not used."""
+    soft_col, tk = E.find_col(df, SOFT_DATE_ALIASES), E.get_ticket_col(df)
+    if soft_col is None or tk is None:
+        return None, None
+    ts = E._valid_datetime_series(df[soft_col])
+    keep = ts.dt.normalize().eq(pd.Timestamp(day))
+    status_col = E.find_col(df, ["Status", "Call Status"])
+    if status_col:                                            # resolved / closed only (not cancelled, open ...)
+        keep &= df[status_col].map(E.norm).map(lambda v: "resolved" in v or "closed" in v or "softclosure" in v)
+    call_type = E.find_col(df, ["Call Type", "CallType"])
+    if call_type:                                             # Courtesy Visit / Mandatory Calls left out
+        keep &= ~df[call_type].map(lambda v: E.norm(v) in E.SOFT_EXCLUDE_MARKERS)
+    done, ts = df.loc[keep].copy(), ts.loc[keep]
+    order = ts.sort_values(kind="stable").index
+    done, ts = done.loc[order], ts.loc[order]
+    first = ~done[tk].map(clean_text).duplicated(keep="last").to_numpy()
+    return done.loc[first], ts.loc[first]
+
+
 def closure_events(analysis: Dict[str, Any]) -> Dict[str, Any]:
     """One row per closed ticket of the closure day: Franchise, Ticket No, Technician, Closed At, Slot."""
     out: Dict[str, Any] = {"frame": None, "day": None, "source": "", "no_time": False, "message": ""}
@@ -59,11 +81,7 @@ def closure_events(analysis: Dict[str, Any]) -> Dict[str, Any]:
         src, _ = E._productivity_source_for_date(analysis.get("reports", []), day,
                                                  orders.get("soft_closure"), orders.get("calls_registered"))
         if src is not None:
-            done = E._daily_completed_rows(src["df"], day)
-            if not done.empty:
-                done = done.sort_values("__completion_timestamp", kind="stable") \
-                           .drop_duplicates("__ticket_key", keep="last")
-                ts = done["__completion_timestamp"]
+            done, ts = _soft_closed_today(src["df"], day)
         source = "Calls Registered report"
     if done is None or ts is None or done.empty:
         out["message"] = ("No closures with a closing time were found. Upload a Soft Closure report "
@@ -217,7 +235,7 @@ def render_closure_slots(st, base_analysis: Dict[str, Any]) -> None:
         return
 
     st.caption(f"Calls closed on {pd.Timestamp(day):%d %b %Y} · source: {source} · {len(frame):,} closures in the "
-               "branch. Same closure count as the Closures column of the heatmaps.")
+               "branch (calls whose soft-closure date is that day).")
     options = _franchise_labels(frame, base_analysis)
     every = st.checkbox("Select all franchises", key="cs_all")
     if every:
