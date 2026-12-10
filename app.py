@@ -1170,7 +1170,7 @@ _render_reference_heading(ref_slot, base_analysis)
 
 view_choice = st.radio(
     "Report view",
-    ["Branch-wise", "Franchise-wise", "Executive-wise", "Pending Follow-up", "Franchise Consolidation", "AMC Details"],
+    ["Branch-wise", "Franchise-wise", "Executive-wise", "Pending Follow-up", "Franchise Consolidation", "AMC Details", "Closures by Time"],
     horizontal=True,
     key="report_view_choice",
     label_visibility="collapsed",
@@ -1252,6 +1252,19 @@ elif view_choice == "AMC Details":
     except Exception as exc:
         st.error(f"AMC Details is unavailable ({type(exc).__name__}: {exc})")
 
+elif view_choice == "Closures by Time":
+    st.caption("Select franchises to see calls closed in 9 AM–1 PM, 1 PM–4 PM and 4 PM–8 PM, with the total.")
+    if base_analysis is None:
+        st.info(status_message or "Upload a Pending Calls report and a Soft Closure report above first.")
+    else:
+        try:
+            from closure_slots import render_closure_slots
+            render_closure_slots(st, base_analysis)
+            import closure_progress as _cp_slots
+            _cp_slots.resolve_baseline(base_analysis)   # keeps the day's reference saving as before
+        except Exception as exc:
+            st.error(f"Closures by Time is unavailable ({type(exc).__name__}: {exc})")
+
 else:
     st.caption("Select your name to generate a personal view across all franchises assigned to you.")
     if base_analysis is None:
@@ -1286,7 +1299,7 @@ else:
 
 
 # Problem Finder add-on: button-triggered, read-only, isolated so it can never break the views above.
-if base_analysis is not None and view_choice not in ("Pending Follow-up", "Franchise Consolidation", "AMC Details"):
+if base_analysis is not None and view_choice not in ("Pending Follow-up", "Franchise Consolidation", "AMC Details", "Closures by Time"):
     try:
         from problem_finder import render_problem_finder
         # Follow the open tab: branch, the selected franchise, or the selected executive.
@@ -1306,7 +1319,7 @@ if base_analysis is not None and view_choice not in ("Pending Follow-up", "Franc
 
 # Closure Progress add-on: first Pending report = reference, later reports show closure improvement.
 # Read-only and isolated, so it can never break the views above.
-if base_analysis is not None and view_choice not in ("Pending Follow-up", "Franchise Consolidation", "AMC Details"):
+if base_analysis is not None and view_choice not in ("Pending Follow-up", "Franchise Consolidation", "AMC Details", "Closures by Time"):
     try:
         from closure_progress import render_closure_progress
         # Follow the open tab: whole branch, the selected franchise, or the selected executive.
