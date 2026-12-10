@@ -426,13 +426,8 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
-# Reference box (left) with a Reset reference button beside it (right); both filled in further down.
-try:
-    _ref_cols = st.columns([6, 1.4], vertical_alignment="center")
-except TypeError:  # older Streamlit without vertical_alignment
-    _ref_cols = st.columns([6, 1.4])
-ref_slot = _ref_cols[0].empty()   # filled further down once the report (if any) is known
-ref_reset_col = _ref_cols[1]
+# Upload-time box; filled in further down once the reports are known.
+upload_time_slot = st.empty()
 
 st.markdown(
     """
@@ -1087,6 +1082,9 @@ if uploaded:
         fp_memo[quick_key] = digest.hexdigest()
     upload_fingerprint = fp_memo[quick_key]
     st.session_state["_upload_fingerprint"] = upload_fingerprint
+    # Remember when this set of files was loaded (IST); reruns of the same upload keep the same time.
+    from zoneinfo import ZoneInfo as _ZI_up
+    st.session_state.setdefault("_upload_times", {}).setdefault(upload_fingerprint, pd.Timestamp.now(tz=_ZI_up("Asia/Kolkata")))
 
     import time as _tm_mod
     _t_read = _tm_mod.perf_counter()
@@ -1133,40 +1131,23 @@ def _fmt_stamp(dt) -> str:
     return f"{dt:%I:%M %p}".lstrip("0") + f" \u00a0·\u00a0 {dt:%d %b %Y} \u00a0·\u00a0 {dt:%A}"
 
 
-def _render_reference_heading(slot, base_analysis) -> None:
-    """Heading under the title (IST): when the reference (the day's baseline report) was uploaded."""
-    from zoneinfo import ZoneInfo
-    ist = ZoneInfo("Asia/Kolkata")
-    ref_txt = "No reference saved yet"
-    try:
-        import closure_progress as _cp
-        if base_analysis is not None:
-            day = _cp._report_day(base_analysis["current_pending_report"])
-        else:
-            day = pd.Timestamp.now(tz=ist).date().isoformat()
-        saved = _cp.load_saved_baseline(day)
-        if saved and saved.get("saved_at"):
-            ts = pd.Timestamp(saved["saved_at"])
-            if ts.tzinfo is None:   # older saves carry the server's own clock, not IST
-                from datetime import datetime as _dt
-                ts = ts.tz_localize(_dt.now().astimezone().tzinfo)
-            ts = ts.tz_convert(ist)
-            ref_txt = f"{ts:%I:%M %p}".lstrip("0") + f" \u00a0·\u00a0 {ts:%d %b %Y} \u00a0·\u00a0 {ts:%A}"
-    except Exception:
-        pass
+def _render_upload_time(slot) -> None:
+    """Heading under the title (IST): when the current set of reports was uploaded."""
+    ts = st.session_state.get("_upload_times", {}).get(upload_fingerprint)
+    txt = _fmt_stamp(ts) if ts is not None else "No reports uploaded yet"
     slot.markdown(
         f"""
         <div style="margin:2px 0 18px 0;padding:14px 20px;border-radius:14px;
                     background:rgba(255,255,255,.05);border:1px solid rgba(255,255,255,.10);">
-          <div style="color:#FF737B;font-size:10px;font-weight:800;letter-spacing:.16em;">REFERENCE UPLOADED AT</div>
-          <div style="color:#F4F7FA;font-size:clamp(20px,3vw,27px);font-weight:800;line-height:1.2;margin-top:4px;">{ref_txt}</div>
+          <div style="color:#8FB8DE;font-size:10px;font-weight:800;letter-spacing:.16em;">REPORTS UPLOADED AT</div>
+          <div style="color:#F4F7FA;font-size:clamp(20px,3vw,27px);font-weight:800;line-height:1.2;margin-top:4px;">{txt}</div>
         </div>
         """,
         unsafe_allow_html=True,
     )
 
 
-_render_reference_heading(ref_slot, base_analysis)
+_render_upload_time(upload_time_slot)
 
 view_choice = st.radio(
     "Report view",
@@ -1334,32 +1315,6 @@ if base_analysis is not None and view_choice not in ("Pending Follow-up", "Franc
         st.caption(f"Closure progress is unavailable ({type(_cp_exc).__name__}: {_cp_exc}).")
         with st.expander("Closure progress error details"):
             st.code(_tb.format_exc())
-
-# Refresh the top heading now that the reference (saved by the add-on above) is known.
-_render_reference_heading(ref_slot, base_analysis)
-
-# Reset reference button beside the heading (drawn once, after the add-on above has saved the day's reference).
-try:
-    import closure_progress as _cp_ref
-    from zoneinfo import ZoneInfo as _ZI
-    _ref_day = (_cp_ref._report_day(base_analysis["current_pending_report"]) if base_analysis is not None
-                else pd.Timestamp.now(tz=_ZI("Asia/Kolkata")).date().isoformat())
-    if _cp_ref.load_saved_baseline(_ref_day):
-        with ref_reset_col:
-            if st.session_state.get("_ref_reset_confirm"):
-                if st.button("Yes, reset", key="top_ref_reset_yes", type="primary", use_container_width=True):
-                    st.session_state["_ref_reset_confirm"] = False
-                    _cp_ref.clear_saved_baseline(_ref_day)
-                    st.rerun()
-                if st.button("Cancel", key="top_ref_reset_cancel", use_container_width=True):
-                    st.session_state["_ref_reset_confirm"] = False
-                    st.rerun()
-            elif st.button("Reset reference", key="top_ref_reset", use_container_width=True,
-                           help="Forget this day's reference. The first report of the day becomes the new reference."):
-                st.session_state["_ref_reset_confirm"] = True
-                st.rerun()
-except Exception as _ref_exc:
-    st.caption(f"Reset reference is unavailable ({type(_ref_exc).__name__}).")
 
 _tm = st.session_state.get("_timings")
 if _tm:
