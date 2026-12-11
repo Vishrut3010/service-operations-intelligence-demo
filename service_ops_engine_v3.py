@@ -1908,7 +1908,7 @@ def _service_ambassador_productivity(
     if report is None:
         if any(r.get("report_type") in {"soft_closure", "calls_registered"} for r in reports or []):
             return empty, f"No completed rows with a valid timestamp were found for {analysis_date:%d %b %Y}."
-        return empty, "Upload Calls Registered (or Soft Closure) with Technician Name, Status and closure timestamps to calculate daily SA productivity."
+        return empty, "Upload the Soft Closure report (with Technician Name, Status and Soft Closure Date) to calculate daily SA productivity."
     df = report.get("df", pd.DataFrame())          # read-only (see above)
     franchise_col = find_col(df, ["Franchise Name", "FrName", "Franchise"])
     tech_col = find_col(df, ["Technician Name", "Service Ambassador", "Service Ambassador Name", "Technician"])
@@ -1963,7 +1963,7 @@ def _service_ambassador_target_hierarchy(
     if report is None:
         if any(r.get("report_type") in {"soft_closure", "calls_registered"} for r in reports or []):
             return empty, f"No completed rows with a valid closure timestamp were found for {analysis_date:%d %b %Y}."
-        return empty, "Upload Calls Registered (or Soft Closure) with Technician Name, Status and closure timestamps for the selected date."
+        return empty, "Upload the Soft Closure report (with Technician Name, Status and Soft Closure Date) for the selected date."
     source = report.get("df", pd.DataFrame())      # read-only: same object keeps the parsed-date cache valid
     if source.empty:
         return empty, "The selected completion report contains no rows."
@@ -2810,7 +2810,7 @@ def make_management_png(analysis: Dict[str, Any]) -> bytes:
             ax_sa.text(0.0, -0.15, textwrap.fill(tail, width=56),
                        transform=ax_sa.transAxes, fontsize=6.0, color=muted, va="top", clip_on=False)
         else:
-            empty_axis(ax_sa, "SA daily productivity vs 6-call target", sa_note or "Upload Calls Registered with Technician Name, Status and closure timestamps to calculate daily target attainment.")
+            empty_axis(ax_sa, "SA daily productivity vs 6-call target", sa_note or "Upload the Soft Closure report with Technician Name, Status and Soft Closure Date to calculate daily target attainment.")
 
     # Compact three-column footer: movement, the requested OK/Not Happy counts, and data notes.
     fig.patches.append(plt.Rectangle((0.04, 0.065), 0.92, 0.165, transform=fig.transFigure,
@@ -2981,8 +2981,9 @@ def make_excel(analysis: Dict[str, Any]) -> bytes:
             ("Not-happy feedback share", f"{analysis['csat_metrics']['not_happy_pct']:.2f}%" if analysis["csat_metrics"]["not_happy_pct"] is not None else "N/A"),
             ("CSS formula", "(Happy count - Not Happy count) / total nonblank feedback responses × 100"),
             ("CSS change vs previous CSAT snapshot (percentage points)", f"{analysis['csat_movement']['css_delta_pp']:.2f}" if analysis['csat_movement'].get('css_delta_pp') is not None else "N/A"),
-            ("Calls registered on analysis date", analysis["registered_count"] if analysis["registered_count"] is not None else "N/A"),
-            ("Records with closure timestamp on date", analysis["closed_count"] if analysis["closed_count"] is not None else "N/A"),
+            *([("Calls registered on analysis date", analysis["registered_count"])] if analysis.get("registered_count") is not None else []),
+            ("Calls closed on closure date (Soft Closure report)", _soft_closed_count(analysis) if _soft_closed_count(analysis) is not None
+             else (analysis["closed_count"] if analysis.get("closed_count") is not None else "N/A")),
         ]
         for idx, (key, val) in enumerate(kpis):
             row = 4 + idx
@@ -3022,7 +3023,10 @@ def make_excel(analysis: Dict[str, Any]) -> bytes:
         if not analysis["registered"].empty:
             tables.append(("Calls Registered", analysis["registered"].copy()))
         else:
-            tables.append(("Calls Registered", pd.DataFrame([{"Note": "No Calls Registered report uploaded."}])))
+            _sc_done, _sc_day = _bot_soft_closure_rows(analysis)
+            if _sc_done is not None and not _sc_done.empty:
+                _sc_done = _sc_done.loc[~excluded_executive_mask(_sc_done)].copy()
+                tables.append((f"Soft Closures {_sc_day:%d %b}", _sc_done))
         if not analysis["csat"].empty:
             csat = analysis["csat"]
             chosen_cols = [find_col(csat, [alias]) for alias in ["TicketNo", "Call Type", "Status", "Closed Date", "FrName", "Technician Name", "Branch Exe Name", "Description", "FeedBack", "FeedBack Date"]]
@@ -3107,6 +3111,17 @@ def _keys(df: pd.DataFrame, group: str, blank: str) -> Optional[pd.DataFrame]:
     out["__key"] = out["__label"].map(norm)
     return out
 
+
+
+def _soft_closed_count(analysis: Dict[str, Any]):
+    """Distinct tickets soft-closed on the closure day (latest day in the Soft Closure report), after the usual
+    exclusions. None when no Soft Closure report is uploaded."""
+    done, _day = _bot_soft_closure_rows(analysis)
+    if done is None:
+        return None
+    done = done.loc[~excluded_executive_mask(done)]
+    tk = get_ticket_col(done)
+    return len({clean_text(v) for v in done[tk] if clean_text(v)}) if tk else len(done)
 
 
 def _bot_soft_closure_rows(analysis: Dict[str, Any], all_days: bool = False):
@@ -3732,7 +3747,7 @@ def make_group_heatmap_png(analysis: Dict[str, Any], group: str = "executive", s
     total_row = [total["label"]] + [fmt(total.get(key)) for key, _, fmt in spec]
     missing = []
     if total["closures"] is None:
-        missing.append("closures (no Soft Closure / Calls Registered rows for this date)")
+        missing.append("closures (no Soft Closure report rows for this date)")
     if total["css_n"] is None:
         missing.append("CSS % (no Customer Satisfaction report)")
     snap = analysis["current_pending_report"]["snapshot_dt"]

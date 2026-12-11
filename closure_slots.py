@@ -84,8 +84,8 @@ def closure_events(analysis: Dict[str, Any]) -> Dict[str, Any]:
             done, ts = _soft_closed_today(src["df"], day)
         source = "Calls Registered report"
     if done is None or ts is None or done.empty:
-        out["message"] = ("No closures with a closing time were found. Upload a Soft Closure report "
-                          "(or Calls Registered with closure timestamps) together with the Pending Calls report.")
+        out["message"] = ("No closures with a closing time were found. Upload the Soft Closure report "
+                          "together with the Pending Calls report.")
         return out
 
     keep = ~E.excluded_executive_mask(done).to_numpy()          # same exclusions as the Closures column

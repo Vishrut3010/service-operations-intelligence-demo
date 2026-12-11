@@ -432,7 +432,7 @@ upload_time_slot = st.empty()
 st.markdown(
     """
     <div class="upload-title"><span class="upload-symbol">↑</span> Upload your reports</div>
-    <div class="upload-subtitle">Select one or more hourly Excel exports. Supporting Soft Closure and customer feedback reports can be included too.</div>
+    <div class="upload-subtitle">Upload the Pending Calls, Soft Closure and Customer Satisfaction (CSS) reports. Calls Registered is not needed.</div>
     """,
     unsafe_allow_html=True,
 )
