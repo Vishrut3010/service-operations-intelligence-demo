@@ -839,6 +839,7 @@ def render_top20_table(va: dict, kind: str = "top") -> None:
 
 
 INDENT_COLUMNS = ["Indent Generated", "Part Code", "Indent Date"]
+AGED_SHEET, MID_SHEET, OLD_SHEET = "Aged >2 Days", "Aged >4 to <7 Days", "Aged 7+ Days"
 
 
 def _build_scope_excel(va: dict) -> bytes:
@@ -878,6 +879,13 @@ def _build_scope_excel(va: dict) -> bytes:
     aged, pending = (d.assign(Remarks="") for d in (aged, pending))   # blank column to type in
     for col in INDENT_COLUMNS:                                         # indent entry, >2 days calls only
         aged[col] = ""
+    # Two extra age bands cut out of the >2 days calls (the full Aged >2 Days sheet stays as it is).
+    age = pd.to_numeric(aged["Days Old"], errors="coerce") if "Days Old" in aged.columns else pd.Series(dtype=float)
+    mid = aged.loc[(age > 4) & (age < 7)].reset_index(drop=True)
+    old = aged.loc[age >= 7].reset_index(drop=True)
+    for band in (mid, old):
+        if "Order" in band.columns:
+            band["Order"] = range(1, len(band) + 1)
     summary = pd.DataFrame([
         {"Item": "View", "Value": va.get("scope_label", "")},
         {"Item": "Analysis date", "Value": str(va.get("analysis_date", ""))},
@@ -885,6 +893,7 @@ def _build_scope_excel(va: dict) -> bytes:
         {"Item": "Aged >2 days", "Value": int((days > 2).sum())},
         {"Item": "Aged >3 days", "Value": int((days > 3).sum())},
         {"Item": "Aged 7+ days", "Value": int((days >= 7).sum())},
+        {"Item": "Aged above 4 and below 7 days", "Value": int(len(mid))},
     ])
 
     from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
@@ -893,7 +902,8 @@ def _build_scope_excel(va: dict) -> bytes:
 
     buf = io.BytesIO()
     with pd.ExcelWriter(buf, engine="openpyxl") as writer:
-        for name, df in (("Summary", summary), ("Aged >2 Days", aged), ("Current Pending", pending)):
+        for name, df in (("Summary", summary), ("Aged >2 Days", aged), (MID_SHEET, mid), (OLD_SHEET, old),
+                         ("Current Pending", pending)):
             df = df.copy()
             if df.empty and not len(df.columns):
                 df = pd.DataFrame({"Note": ["No calls for this selection."]})
@@ -917,7 +927,7 @@ def _build_scope_excel(va: dict) -> bytes:
                         colour = _scale_color(float(age), 0.0, 3.0, 7.0, False)
                         if colour:
                             ws.cell(row=r, column=c).fill = PatternFill("solid", fgColor=colour.lstrip("#"))
-            if name == "Aged >2 Days" and "Indent Generated" in df.columns:
+            if name in (AGED_SHEET, MID_SHEET, OLD_SHEET) and "Indent Generated" in df.columns:
                 from openpyxl.worksheet.datavalidation import DataValidation
                 n = max(len(df), 1) + 1
                 ic = get_column_letter(df.columns.get_loc("Indent Generated") + 1)
