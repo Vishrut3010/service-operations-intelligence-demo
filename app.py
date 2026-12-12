@@ -874,7 +874,7 @@ def _build_scope_excel(va: dict) -> bytes:
         return df[first + [c for c in df.columns if c not in first]]
 
     keep = ["Order", "Days Old", "Repeat Call", "Ticket No", "Franchise Name", "Customer Code", "Customer Name", "Call Type",
-            "Model", "Serial Number", "Machine Status", "Technician Name", "Pending Reason", "Status"]
+            "Product", "Model", "Serial Number", "Machine Status", "Technician Name", "Pending Reason", "Status"]
     aged, pending = (d[[c for c in keep if c in d.columns]] for d in (_front(aged), _front(pending)))
     aged, pending = (d.assign(Remarks="") for d in (aged, pending))   # blank column to type in
     for col in INDENT_COLUMNS:                                         # indent entry, >2 days calls only
@@ -904,7 +904,7 @@ def _build_scope_excel(va: dict) -> bytes:
     with pd.ExcelWriter(buf, engine="openpyxl") as writer:
         for name, df in (("Summary", summary), ("Aged >2 Days", aged), (MID_SHEET, mid), (OLD_SHEET, old),
                          ("Current Pending", pending)):
-            df = df.copy()
+            df = df.rename(columns={"Product": "Machine Category"})      # WM, DW, AC, RF ...
             if df.empty and not len(df.columns):
                 df = pd.DataFrame({"Note": ["No calls for this selection."]})
             df.to_excel(writer, sheet_name=name, index=False)
