@@ -9,11 +9,13 @@ from collections import Counter
 
 import pandas as pd
 from openpyxl import load_workbook
-from openpyxl.styles import PatternFill
+from openpyxl.styles import Alignment, Font, PatternFill
 
 import service_ops_engine_v3 as E
 
 GREEN = "00B050"
+TRACK_SHEET = "Green Track"
+TRACK_HEADERS = ["Pending report", "Calls >2 days", "Green (total)", "Still pending", "Newly green", "Back to pending"]
 TICKET_HEADERS = {"ticketno", "ticketnumber", "ticket"}
 FRANCHISE_HEADERS = {"franchisename", "frname"}   # name columns only, never codes
 
@@ -67,6 +69,31 @@ def _bounds(ws, header_row, ticket_col):
     return min(cols), max(cols), ws.max_row
 
 
+def _update_track(wb, label: str, total: int, green: int, pending: int, newly: int, back: int) -> list:
+    """Adds this run to the 'Green Track' sheet kept inside the workbook (so the history travels with the file
+    from one follow-up to the next). Re-uploading with the same pending report replaces that run instead of
+    adding a second one. Returns the full history as a list of dicts."""
+    ws = wb[TRACK_SHEET] if TRACK_SHEET in wb.sheetnames else wb.create_sheet(TRACK_SHEET)
+    rows = [list(r) for r in ws.iter_rows(min_row=2, values_only=True) if r and r[0] not in (None, "")]
+    same = [r for r in rows if str(r[0]) == label]
+    if same:                                   # same report uploaded again: keep what that run already found
+        newly, back = newly + int(same[-1][4] or 0), back + int(same[-1][5] or 0)
+    rows = [r for r in rows if str(r[0]) != label]
+    rows.append([label, total, green, pending, newly, back])
+    ws.delete_rows(1, ws.max_row + 1)
+    ws.append(TRACK_HEADERS)
+    for r in rows:
+        ws.append(r)
+    for c in ws[1]:
+        c.font = Font(bold=True, color="FFFFFF")
+        c.fill = PatternFill("solid", fgColor="000000")
+        c.alignment = Alignment(horizontal="center", wrap_text=True)
+    for letter, width in zip("ABCDEF", (24, 14, 14, 14, 14, 16)):
+        ws.column_dimensions[letter].width = width
+    ws.freeze_panes = "A2"
+    return [dict(zip(TRACK_HEADERS, r)) for r in rows]
+
+
 def mark_workbook(raw: bytes, filename: str, base_analysis, franchise: str) -> dict:
     reports = base_analysis["reports"]
     current = base_analysis["current_pending_report"]
@@ -82,6 +109,7 @@ def mark_workbook(raw: bytes, filename: str, base_analysis, franchise: str) -> d
     values = load_workbook(io.BytesIO(raw), data_only=True)      # only to read formula-based cells
     target = E.norm(franchise)
     green, pending, owners, sheets = {}, set(), Counter(), []
+    was_green = set()                      # counted calls that were already green in the uploaded sheet
     solid = PatternFill("solid", fgColor=GREEN)
 
     # Website counts cover >2 days calls only: the "Aged >2 Days" sheet, else rows with Days Old > 2.
@@ -114,6 +142,8 @@ def mark_workbook(raw: bytes, filename: str, base_analysis, franchise: str) -> d
             age = pd.to_numeric(vs.cell(r, acol).value, errors="coerce") if acol else None
             counted = ws.title in aged_sheets if aged_sheets else (acol is None or age > 2)
             cells = [ws.cell(r, c) for c in range(first, last + 1)]
+            if counted and str(cells[0].fill.fgColor.rgb).endswith(GREEN):
+                was_green.add(ticket)
             if reason:
                 if counted:
                     green[ticket] = reason
@@ -131,10 +161,14 @@ def mark_workbook(raw: bytes, filename: str, base_analysis, franchise: str) -> d
         raise ValueError("No 'Ticket No' column was found in this sheet.")
     if not seen:
         raise ValueError(f"No calls for {franchise} were found in this sheet.")
+    newly, back = set(green) - was_green, was_green - set(green)
+    label = f"{pd.Timestamp(current['snapshot_dt']):%d %b %Y, %I:%M %p}"
+    history = _update_track(wb, label, len(green) + len(pending), len(green), len(pending), len(newly), len(back))
     out = io.BytesIO()
     wb.save(out)
     elsewhere = sum(1 for _, f in owners if f and f != target)
-    return {"data": out.getvalue(), "green": green, "pending": len(pending), "sheets": sheets, "has_days": bool(aged_sheets) or has_days,
+    return {"data": out.getvalue(), "green": green, "history": history, "was_green": len(was_green),
+            "newly": len(newly), "back": len(back), "pending": len(pending), "sheets": sheets, "has_days": bool(aged_sheets) or has_days,
             "wrong_franchise": bool(owners) and elsewhere > len(owners) / 2,
             "none_now": target not in set(now.values())}
 
@@ -167,10 +201,20 @@ def render_pending_followup(st, base_analysis) -> None:
         if not st.checkbox("The report is correct, continue", key=f"followup_ok_{E.norm(franchise)}"):
             return
 
-    a, b, c = st.columns(3)
+    a, b, c, d = st.columns(4)
     a.metric("Calls >2 days in old sheet", len(res["green"]) + res["pending"])
-    b.metric("Marked green", len(res["green"]))
+    b.metric("Marked green", len(res["green"]), delta=res["newly"] - res["back"] if res["was_green"] or res["newly"] else None)
     c.metric("Still pending", res["pending"])
+    d.metric("Newly green this time", res["newly"])
+    if res["back"]:
+        st.caption(f"{res['back']} call(s) that were green earlier are pending again and lost their green.")
+    hist = pd.DataFrame(res["history"])
+    if len(hist) > 1:
+        st.markdown("**Green track**")
+        st.line_chart(hist.set_index("Pending report")[["Green (total)", "Still pending"]])
+    st.dataframe(hist, hide_index=True, use_container_width=True)
+    st.caption("This history is saved inside the downloaded sheet (tab “Green Track”): upload that file next time "
+               "and the track continues.")
     if not res["has_days"]:
         st.warning("No 'Aged >2 Days' sheet or 'Days Old' column was found, so all calls are counted.")
     if res["green"]:
