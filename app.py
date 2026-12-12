@@ -873,7 +873,7 @@ def _build_scope_excel(va: dict) -> bytes:
         first = [c for c in ("Order", "Days Old", "Repeat Call", "Ticket No") if c in df.columns]
         return df[first + [c for c in df.columns if c not in first]]
 
-    keep = ["Order", "Days Old", "Repeat Call", "Ticket No", "Franchise Name", "Customer Code", "Customer Name", "Call Type",
+    keep = ["Order", "Days Old", "Repeat Call", "Ticket No", "Franchise Name", "Customer Name", "Call Type",
             "Product", "Model", "Serial Number", "Machine Status", "Technician Name", "Pending Reason", "Status"]
     aged, pending = (d[[c for c in keep if c in d.columns]] for d in (_front(aged), _front(pending)))
     aged, pending = (d.assign(Remarks="") for d in (aged, pending))   # blank column to type in
