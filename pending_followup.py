@@ -212,7 +212,13 @@ def render_pending_followup(st, base_analysis) -> None:
     if len(hist) > 1:
         st.markdown("**Green track**")
         st.line_chart(hist.set_index("Pending report")[["Green (total)", "Still pending"]])
-    st.dataframe(hist, hide_index=True, use_container_width=True)
+    shown = hist.copy()
+    change = shown["Green (total)"].astype(float).diff()          # green now minus green at the previous follow-up
+    shown.insert(3, "Green change vs previous", [("start" if pd.isna(v) else f"{int(v):+d}") for v in change])
+    st.dataframe(shown, hide_index=True, use_container_width=True)
+    if len(hist) == 1:
+        st.caption("This is the first entry in the track, so every green call counts as newly green. "
+                   "From the next follow-up, “Green change vs previous” shows the increase.")
     st.caption("This history is saved inside the downloaded sheet (tab “Green Track”): upload that file next time "
                "and the track continues.")
     if not res["has_days"]:
