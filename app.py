@@ -1067,6 +1067,9 @@ def render_outputs(view_analysis: dict, view_key: str, name_suffix: str = "") ->
         key=f"download_{pick}_{view_key}_{name_suffix}",
     )
     st.image(png, use_container_width=True)
+    if pick == "management":
+        from management_mail import render_mail_draft
+        render_mail_draft(st, view_analysis, f"{view_key}{name_suffix}")
 
 
 # The latest file of each report type is picked automatically (no confirmation step).
@@ -1161,7 +1164,7 @@ _render_upload_time(upload_time_slot)
 
 view_choice = st.radio(
     "Report view",
-    ["Branch-wise", "Franchise-wise", "Executive-wise", "Pending Follow-up", "Franchise Consolidation", "AMC Details", "Closures by Time", "CSS Feedback", "7+ Days Paste"],
+    ["Branch-wise", "Franchise-wise", "Executive-wise", "Pending Follow-up", "Franchise Consolidation", "AMC Details", "Closures by Time", "CSS Feedback"],
     horizontal=True,
     key="report_view_choice",
     label_visibility="collapsed",
@@ -1270,17 +1273,6 @@ elif view_choice == "CSS Feedback":
         except Exception as exc:
             st.error(f"CSS Feedback is unavailable ({type(exc).__name__}: {exc})")
 
-elif view_choice == "7+ Days Paste":
-    st.caption("Upload the franchise pending reports to get all calls aged 7+ days in one copy-paste layout for Excel.")
-    try:
-        from pending_paste import render_paste_format
-        render_paste_format(st)
-        if base_analysis is not None:
-            import closure_progress as _cp_paste
-            _cp_paste.resolve_baseline(base_analysis)   # keeps the day's reference saving as before
-    except Exception as exc:
-        st.error(f"7+ Days Paste is unavailable ({type(exc).__name__}: {exc})")
-
 else:
     st.caption("Select your name to generate a personal view across all franchises assigned to you.")
     if base_analysis is None:
@@ -1315,7 +1307,7 @@ else:
 
 
 # Problem Finder add-on: button-triggered, read-only, isolated so it can never break the views above.
-if base_analysis is not None and view_choice not in ("Pending Follow-up", "Franchise Consolidation", "AMC Details", "Closures by Time", "CSS Feedback", "7+ Days Paste"):
+if base_analysis is not None and view_choice not in ("Pending Follow-up", "Franchise Consolidation", "AMC Details", "Closures by Time", "CSS Feedback"):
     try:
         from problem_finder import render_problem_finder
         # Follow the open tab: branch, the selected franchise, or the selected executive.
@@ -1335,7 +1327,7 @@ if base_analysis is not None and view_choice not in ("Pending Follow-up", "Franc
 
 # Closure Progress add-on: first Pending report = reference, later reports show closure improvement.
 # Read-only and isolated, so it can never break the views above.
-if base_analysis is not None and view_choice not in ("Pending Follow-up", "Franchise Consolidation", "AMC Details", "Closures by Time", "CSS Feedback", "7+ Days Paste"):
+if base_analysis is not None and view_choice not in ("Pending Follow-up", "Franchise Consolidation", "AMC Details", "Closures by Time", "CSS Feedback"):
     try:
         from closure_progress import render_closure_progress
         # Follow the open tab: whole branch, the selected franchise, or the selected executive.
