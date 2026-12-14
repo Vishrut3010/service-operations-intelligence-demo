@@ -17,6 +17,8 @@ from pending_followup import GREEN, _bounds, _find_header, _ticket
 CLOSING, SPARE, APPT = "Closing Today", "Spare Pending", "Customer Appointment"
 APPROVAL, UNREACHED = "Approval - Escalation", "Not Reachable"
 OTHERS, BLANK, CLOSED = "Others", "No Remarks", "Closed"
+CLOSING_2, CLOSING_4 = "Closing Today >2 days", "Closing Today >4 days"
+REMAIN_2, REMAIN_4 = "Remaining >2 days", "Remaining >4 days"
 CATEGORIES = [CLOSING, SPARE, APPT, APPROVAL, UNREACHED, OTHERS, BLANK]
 
 # ---------------------------------------------------------------- spelling correction
@@ -189,8 +191,20 @@ def summary_frame(tables: dict) -> pd.DataFrame:
     data = []
     for n in names:
         counts = {c: sum(r["Franchise"] == n for r in tables[c]) for c in cols}
-        data.append({"Franchise": n, **counts, "Total pending": sum(counts.values()),
-                     CLOSED: sum(r["Franchise"] == n for r in tables[CLOSED])})
+        mine = [r for r in tables[CLOSING] if r["Franchise"] == n]
+        row = {"Franchise": n}
+        for c in cols:
+            row[c] = counts[c]
+            if c == CLOSING:                     # of the calls closing today: how many are older than 2 / 4 days
+                row[CLOSING_2] = sum((r["Days Old"] or 0) > 2 for r in mine)
+                row[CLOSING_4] = sum((r["Days Old"] or 0) > 4 for r in mine)
+                # still pending after today's closures: every other pending call of that age
+                rest = [r for k in CATEGORIES if k != CLOSING for r in tables[k] if r["Franchise"] == n]
+                row[REMAIN_2] = sum((r["Days Old"] or 0) > 2 for r in rest)
+                row[REMAIN_4] = sum((r["Days Old"] or 0) > 4 for r in rest)
+        row["Total pending"] = sum(counts.values())
+        row[CLOSED] = sum(r["Franchise"] == n for r in tables[CLOSED])
+        data.append(row)
     df = pd.DataFrame(data)
     if not df.empty:
         df.loc[len(df)] = ["Total"] + [int(df[c].sum()) for c in df.columns[1:]]
