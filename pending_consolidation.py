@@ -87,7 +87,7 @@ def classify(remark: str) -> str:
         return UNREACHED
     if has(r"\b(appointment|rescheduled|postponed?|out of station|tomorrow|next week)\b"):
         return CLOSING if has(r"\btoday\b") else APPT
-    if arrived or has(r"\b(on|in|at) (the )?(field|route)\b|\b(today|clos\w+|solved?|done)\b|\bmachine ok\b"):
+    if arrived or has(r"\b(on|in|at) (the )?(field|route)\b|\b(today|clos\w+|solved?|done)\b|\bmachine ok\b|\bdemo ok\b"):
         return CLOSING
     return OTHERS
 
@@ -238,24 +238,37 @@ def _write(ws, headers, rows, widths, total_last=False):
 
 
 def _link_summary(ws, tables, headers):
-    """Every non-zero count in the Summary jumps to its sheet, at that franchise's first call
-    (the Total row jumps to the top of the sheet)."""
-    first = {}
-    for cat in CATEGORIES + [CLOSED]:
-        if tables[cat]:
-            first[cat] = {}
-            for i, rec in enumerate(tables[cat]):
-                first[cat].setdefault(rec["Franchise"], i + 2)
+    """Every non-zero number in the Summary jumps to the first matching call on its sheet: the franchise's
+    first call for a franchise row, the top of the sheet for the Total row. Columns that span categories
+    (>2 / >4 days, Total pending) jump to the first sheet that has such a call."""
+    older = lambda n: (lambda r: (r["Days Old"] or 0) > n)
+    anyone = lambda r: True
+    others = [k for k in CATEGORIES if k != CLOSING]
+    rules = {c: ([c], anyone) for c in CATEGORIES + [CLOSED]}
+    rules.update({CLOSING_2: ([CLOSING], older(2)), CLOSING_4: ([CLOSING], older(4)),
+                  REMAIN_2: (others, older(2)), REMAIN_4: (others, older(4)),
+                  "Total pending": (CATEGORIES, anyone)})
     last = ws.max_row
     for c, head in enumerate(headers, start=1):
-        if head not in first:
+        if head not in rules:
             continue
+        cats, test = rules[head]
         for r in range(2, last + 1):
             cell = ws.cell(r, c)
             if not cell.value:
                 continue
-            row = 1 if r == last else first[head].get(ws.cell(r, 1).value, 1)
-            cell.hyperlink = Hyperlink(ref=cell.coordinate, location=f"'{head}'!A{row}")
+            name = None if r == last else ws.cell(r, 1).value
+            target = None
+            for cat in cats:
+                for i, rec in enumerate(tables[cat]):
+                    if (name is None or rec["Franchise"] == name) and test(rec):
+                        target = (cat, 1 if name is None else i + 2)
+                        break
+                if target:
+                    break
+            if not target:
+                continue
+            cell.hyperlink = Hyperlink(ref=cell.coordinate, location=f"'{target[0]}'!A{target[1]}")
             cell.font = Font(name="Arial", bold=(r == last), underline="single",
                              color="FFFFFF" if r == last else "0563C1")
 
