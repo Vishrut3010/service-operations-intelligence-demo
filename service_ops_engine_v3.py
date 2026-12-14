@@ -499,6 +499,10 @@ _EXCLUDED_PENDING_STATUS_MARKERS = {
 }
 
 
+# Statuses that can appear in a Soft Closure report without the call being closed.
+_SOFT_STILL_OPEN_STATUS = ("negativeresponse", "reallocation", "assigned")
+
+
 def excluded_pending_call_type_mask(df: pd.DataFrame) -> pd.Series:
     """Return True for source rows whose call type is excluded (Courtesy, Dealer Defective; Rework Order only if EXCLUDE_REWORK_ORDER)."""
     call_type_col = find_col(df, ["Call Type", "CallType"])
@@ -916,6 +920,7 @@ def soft_closure_ticket_ids_as_of(reports: List[Dict[str, Any]], snapshot_dt: pd
             continue
         soft_col = find_col(df, ["Soft Closure Date", "Soft Closed Date", "SoftClosureDate", "Closure Date"])
         closed_col = find_col(df, ["ClosedDate", "Closed Date", "Closed Time", "Closed Timestamp"])
+        status_col = find_col(df, ["Status", "Call Status"])
         if soft_col:
             event_ts = _valid_datetime_series(df[soft_col])
         else:
@@ -925,6 +930,10 @@ def soft_closure_ticket_ids_as_of(reports: List[Dict[str, Any]], snapshot_dt: pd
         for idx, row in df.iterrows():
             ticket = clean_text(row.get(ticket_col, ""))
             if not ticket:
+                continue
+            # "All Status" Soft Closure reports also list calls the customer rejected (Negative Response) or that
+            # were re-assigned. They carry a soft-closure date but are still open, so they stay in the pending queue.
+            if status_col and any(m in norm(row.get(status_col, "")) for m in _SOFT_STILL_OPEN_STATUS):
                 continue
             event_time = event_ts.loc[idx] if idx in event_ts.index else pd.NaT
             if pd.notna(event_time):
