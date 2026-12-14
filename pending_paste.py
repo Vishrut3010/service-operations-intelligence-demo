@@ -11,7 +11,7 @@ from openpyxl import Workbook, load_workbook
 
 import service_ops_engine_v3 as E
 from pending_consolidation import GREEN, _text, _write, franchise_from_name
-from pending_followup import _bounds, _find_header, _ticket
+from pending_followup import TICKET_HEADERS, _bounds, _find_header, _ticket
 
 COLUMNS = ["FrCode", "Franchise Name", "Ticket No", "Customer Name", "Call Type", "Product", "Machine Status",
            "DAYS OLD", "Pending Reason", "ESCLATION LEVEL", "Spare", "SpareDesc", "Status", "ASE", "remarks",
@@ -42,38 +42,75 @@ FIELDS = {
 }
 
 
-def read_reports(files) -> tuple:
-    """files = [(name, bytes)]. Returns ({ticket: record}, [problems]). A ticket that appears on several
-    sheets is merged: a field left empty on one sheet is taken from another."""
-    calls, problems = {}, []
-    for name, raw in files:
-        try:
-            wb = load_workbook(io.BytesIO(raw), data_only=True)
-        except Exception as exc:
-            problems.append(f"{name}: could not be opened ({type(exc).__name__}).")
-            continue
-        found = 0
+def _tables(name: str, raw: bytes):
+    """Yields (headers {normalised name: column index}, rows) for every sheet that has a Ticket No header.
+    Each row is (values list, green flag). .xlsx/.xlsm keep their cell colours; .xls and .csv have no colour
+    information here, so a closed call there is recognised only by its closure date."""
+    ext = name.lower().rsplit(".", 1)[-1]
+    if ext in ("xlsx", "xlsm"):
+        wb = load_workbook(io.BytesIO(raw), data_only=True)
         for ws in wb.worksheets:
             header = _find_header(ws)
             if not header:
                 continue
             row0, tcol = header
             _, _, end = _bounds(ws, row0, tcol)
-            heads = {E.norm(c.value): c.column for c in ws[row0] if c.value is not None}
+            heads = {E.norm(c.value): c.column - 1 for c in ws[row0] if c.value is not None}
+            rows = []
             for r in range(row0 + 1, end + 1):
-                ticket = _ticket(ws.cell(r, tcol).value)
-                if not ticket:
-                    continue
-                found += 1
-                rec = calls.setdefault(ticket, {"Ticket No": ticket, "file": franchise_from_name(name), "green": False})
-                rec["green"] |= str(ws.cell(r, tcol).fill.fgColor.rgb).endswith(GREEN)
-                for field, keys in FIELDS.items():
-                    if rec.get(field):
+                values = [ws.cell(r, c).value for c in range(1, ws.max_column + 1)]
+                rows.append((values, str(ws.cell(r, tcol).fill.fgColor.rgb).endswith(GREEN)))
+            yield heads, rows
+        return
+    if ext == "csv":
+        frames = {}
+        for enc in ("utf-8-sig", "utf-16", "cp1252"):
+            try:
+                frames["csv"] = pd.read_csv(io.BytesIO(raw), header=None, sep=None, engine="python",
+                                            dtype=object, encoding=enc)
+                break
+            except Exception:
+                continue
+    else:                                           # .xls
+        try:
+            frames = pd.read_excel(io.BytesIO(raw), sheet_name=None, header=None, dtype=object, engine="calamine")
+        except Exception:
+            frames = pd.read_excel(io.BytesIO(raw), sheet_name=None, header=None, dtype=object)
+    for df in frames.values():
+        df = df.astype(object).where(df.notna(), None)
+        for i in range(min(len(df), 15)):
+            if any(E.norm(v) in TICKET_HEADERS for v in df.iloc[i].tolist()):
+                heads = {E.norm(v): c for c, v in enumerate(df.iloc[i].tolist()) if v is not None}
+                yield heads, [(df.iloc[r].tolist(), False) for r in range(i + 1, len(df))]
+                break
+
+
+def read_reports(files) -> tuple:
+    """files = [(name, bytes)]. Returns ({ticket: record}, [problems]). A ticket that appears on several
+    sheets is merged: a field left empty on one sheet is taken from another."""
+    calls, problems = {}, []
+    for name, raw in files:
+        found = 0
+        try:
+            for heads, rows in _tables(name, raw):
+                tcol = next(heads[k] for k in TICKET_HEADERS if k in heads)
+                for values, green in rows:
+                    ticket = _ticket(values[tcol] if tcol < len(values) else None)
+                    if not ticket:
                         continue
-                    for k in keys:
-                        if k in heads:
-                            rec[field] = _text(ws.cell(r, heads[k]).value)
-                            break
+                    found += 1
+                    rec = calls.setdefault(ticket, {"Ticket No": ticket, "file": franchise_from_name(name), "green": False})
+                    rec["green"] |= green
+                    for field, keys in FIELDS.items():
+                        if rec.get(field):
+                            continue
+                        for k in keys:
+                            if k in heads and heads[k] < len(values):
+                                rec[field] = _text(values[heads[k]])
+                                break
+        except Exception as exc:
+            problems.append(f"{name}: could not be read ({type(exc).__name__}).")
+            continue
         if not found:
             problems.append(f"{name}: no 'Ticket No' column with calls was found.")
     return calls, problems
@@ -122,7 +159,7 @@ def to_excel(rows) -> bytes:
 
 
 def render_paste_format(st) -> None:
-    files = st.file_uploader("Franchise pending reports (select all together)", type=["xlsx", "xlsm"],
+    files = st.file_uploader("Franchise pending reports (select all together)", type=["xlsx", "xlsm", "xls", "csv"],
                              accept_multiple_files=True, key="paste_files")
     if not files:
         return
