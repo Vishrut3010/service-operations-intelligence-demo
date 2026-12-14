@@ -23,7 +23,7 @@ CATEGORIES = [CLOSING, SPARE, APPT, APPROVAL, UNREACHED, OTHERS, BLANK]
 VOCAB = ("spare pending closing close closed today tomorrow cancel cancellation duplicate field route "
          "appointment customer approval estimate awaited company trainer warehouse received available "
          "verification motor harness bearing panel solve solved escalation reachable responding switched").split()
-ALIASES = {"spair": "spare", "spar": "spare", "sper": "spare", "spears": "spare", "spares": "spare",
+ALIASES = {"feild": "field", "fild": "field", "fiel": "field", "spair": "spare", "spar": "spare", "sper": "spare", "spears": "spare", "spares": "spare",
            "cal": "call", "coll": "call", "appt": "appointment", "tmrw": "tomorrow", "parts": "part"}
 KEEP = {"space", "share", "filed", "closet", "lose", "drain"}   # real words: never "correct" these
 
@@ -84,7 +84,7 @@ def classify(remark: str) -> str:
         return UNREACHED
     if has(r"\b(appointment|rescheduled|postponed?|out of station|tomorrow|next week)\b"):
         return CLOSING if has(r"\btoday\b") else APPT
-    if arrived or has(r"\bon (field|route)\b|\b(today|clos\w+|solved?|done)\b|\bmachine ok\b"):
+    if arrived or has(r"\b(on|in|at) (the )?(field|route)\b|\b(today|clos\w+|solved?|done)\b|\bmachine ok\b"):
         return CLOSING
     return OTHERS
 
