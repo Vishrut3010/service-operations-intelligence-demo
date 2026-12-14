@@ -839,7 +839,7 @@ def render_top20_table(va: dict, kind: str = "top") -> None:
 
 
 INDENT_COLUMNS = ["Indent Generated", "Part Code", "Indent Date"]
-AGED_SHEET, MID_SHEET, OLD_SHEET = "Aged >2 Days", "Aged >4 to <7 Days", "Aged 7+ Days"
+AGED_SHEET, MID_SHEET, OLD_SHEET = "Aged >2 Days", "Aged >4 to 7 Days", "Aged >7 Days"
 
 
 def _build_scope_excel(va: dict) -> bytes:
@@ -881,8 +881,8 @@ def _build_scope_excel(va: dict) -> bytes:
         aged[col] = ""
     # Two extra age bands cut out of the >2 days calls (the full Aged >2 Days sheet stays as it is).
     age = pd.to_numeric(aged["Days Old"], errors="coerce") if "Days Old" in aged.columns else pd.Series(dtype=float)
-    mid = aged.loc[(age > 4) & (age < 7)].reset_index(drop=True)
-    old = aged.loc[age >= 7].reset_index(drop=True)
+    mid = aged.loc[(age > 4) & (age <= 7)].reset_index(drop=True)
+    old = aged.loc[age > 7].reset_index(drop=True)
     for band in (mid, old):
         if "Order" in band.columns:
             band["Order"] = range(1, len(band) + 1)
@@ -892,8 +892,8 @@ def _build_scope_excel(va: dict) -> bytes:
         {"Item": "Total pending calls", "Value": int(len(pending))},
         {"Item": "Aged >2 days", "Value": int((days > 2).sum())},
         {"Item": "Aged >3 days", "Value": int((days > 3).sum())},
-        {"Item": "Aged 7+ days", "Value": int((days >= 7).sum())},
-        {"Item": "Aged above 4 and below 7 days", "Value": int(len(mid))},
+        {"Item": "Aged >7 days", "Value": int((days > 7).sum())},
+        {"Item": "Aged above 4 and up to 7 days", "Value": int(len(mid))},
     ])
 
     from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
