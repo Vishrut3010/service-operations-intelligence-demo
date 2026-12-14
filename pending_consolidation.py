@@ -208,7 +208,8 @@ def summary_frame(tables: dict) -> pd.DataFrame:
             row[CLOSED] = sum(r["Franchise"] == n for r in tables[CLOSED])
         data.append(row)
     df = pd.DataFrame(data)
-    if not df.empty:
+    if not df.empty:                             # a column that is 0 for every franchise is not shown
+        df = df[["Franchise"] + [c for c in df.columns[1:] if df[c].sum() > 0]]
         df.loc[len(df)] = ["Total"] + [int(df[c].sum()) for c in df.columns[1:]]
     return df
 
