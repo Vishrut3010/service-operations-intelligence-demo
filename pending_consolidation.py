@@ -10,6 +10,7 @@ from datetime import date, datetime
 import pandas as pd
 from openpyxl import Workbook, load_workbook
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+from openpyxl.worksheet.hyperlink import Hyperlink
 
 import service_ops_engine_v3 as E
 from pending_followup import GREEN, _bounds, _find_header, _ticket
@@ -187,7 +188,7 @@ def build_tables(calls: dict) -> dict:
 
 def summary_frame(tables: dict) -> pd.DataFrame:
     names = sorted({r["Franchise"] for rows in tables.values() for r in rows}, key=str.casefold)
-    cols = [c for c in CATEGORIES if c != UNREACHED or tables[UNREACHED]]
+    cols = [c for c in CATEGORIES if tables[c]]          # a category with 0 calls gets no column
     data = []
     for n in names:
         counts = {c: sum(r["Franchise"] == n for r in tables[c]) for c in cols}
@@ -203,7 +204,8 @@ def summary_frame(tables: dict) -> pd.DataFrame:
                 row[REMAIN_2] = sum((r["Days Old"] or 0) > 2 for r in rest)
                 row[REMAIN_4] = sum((r["Days Old"] or 0) > 4 for r in rest)
         row["Total pending"] = sum(counts.values())
-        row[CLOSED] = sum(r["Franchise"] == n for r in tables[CLOSED])
+        if tables[CLOSED]:
+            row[CLOSED] = sum(r["Franchise"] == n for r in tables[CLOSED])
         data.append(row)
     df = pd.DataFrame(data)
     if not df.empty:
@@ -235,6 +237,29 @@ def _write(ws, headers, rows, widths, total_last=False):
     ws.freeze_panes = "B2"
 
 
+def _link_summary(ws, tables, headers):
+    """Every non-zero count in the Summary jumps to its sheet, at that franchise's first call
+    (the Total row jumps to the top of the sheet)."""
+    first = {}
+    for cat in CATEGORIES + [CLOSED]:
+        if tables[cat]:
+            first[cat] = {}
+            for i, rec in enumerate(tables[cat]):
+                first[cat].setdefault(rec["Franchise"], i + 2)
+    last = ws.max_row
+    for c, head in enumerate(headers, start=1):
+        if head not in first:
+            continue
+        for r in range(2, last + 1):
+            cell = ws.cell(r, c)
+            if not cell.value:
+                continue
+            row = 1 if r == last else first[head].get(ws.cell(r, 1).value, 1)
+            cell.hyperlink = Hyperlink(ref=cell.coordinate, location=f"'{head}'!A{row}")
+            cell.font = Font(name="Arial", bold=(r == last), underline="single",
+                             color="FFFFFF" if r == last else "0563C1")
+
+
 def to_excel(tables: dict) -> bytes:
     wb = Workbook()
     summary = summary_frame(tables)
@@ -255,6 +280,7 @@ def to_excel(tables: dict) -> bytes:
         for line in ws.iter_rows(min_row=2):
             if line[2].value == "Yes":
                 line[2].fill = PatternFill("solid", fgColor="FF9999")
+    _link_summary(wb["Summary"], tables, list(summary.columns))
     out = io.BytesIO()
     wb.save(out)
     return out.getvalue()
