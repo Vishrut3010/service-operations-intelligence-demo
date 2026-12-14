@@ -231,7 +231,7 @@ def to_excel(tables: dict) -> bytes:
             "Technician Name", "Remarks", "Pending Reason"]
     widths = [28, 10, 12, 15, 26, 24, 22, 48, 34]
     for category in CATEGORIES + [CLOSED]:
-        if category == UNREACHED and not tables[category]:
+        if not tables[category]:                  # no sheet for a category with no calls
             continue
         extra = ["Indent Generated", "Part", "Part Code", "Order No", "Order Date"] if category == SPARE else []
         ws = wb.create_sheet(category)
