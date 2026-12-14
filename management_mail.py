@@ -97,28 +97,28 @@ def build_mail(analysis: Dict[str, Any], std: Optional[Dict[str, float]] = None)
                                  ("Pending 7+ days", d["over7"], int(s["pending_7"]))):
         if actual > limit:
             gaps.append(f"{label}\n   Standard: {limit:,}   |   Now: {actual:,}   |   Gap: {actual - limit:,}\n"
-                        f"   Drive this down to {limit:,}. Close or escalate every one of these calls.")
+                        f"   Bring this down to {limit:,}. Every one of these calls must be closed or escalated.")
     css = d.get("css_pct")
     if css is not None and css < s["css"]:
         txt = (f"CSS\n   Standard: {s['css']:.0f}% and above   |   Now: {css:.0f}%   |   Gap: {s['css'] - css:.0f} points\n"
-               "   Drive CSS up to the standard. Call back every Not Happy customer, fix the cause and close the loop.")
+               "   CSS must reach the standard. Call back every Not Happy customer, fix the cause and close the loop.")
         if d.get("not_happy_ids"):
             ids = d["not_happy_ids"]
             txt += "\n   Not Happy tickets: " + ", ".join(ids[:15]) + (f" and {len(ids) - 15} more" if len(ids) > 15 else "")
         gaps.append(txt)
 
     if gaps:
-        L.append(f"As of {snap:%d %b %Y, %I:%M %p}, {who} is behind the company standard in the areas below. "
-                 "I want these driven back to standard.")
+        L.append(f"As of {snap:%d %b %Y, %I:%M %p}, {who} is below the company standard in the following areas. "
+                 "This needs to be corrected immediately.")
         L.append("")
         for i, g in enumerate(gaps, 1):
             L += [f"{i}. {g}", ""]
     else:
         L += [f"As of {snap:%d %b %Y, %I:%M %p}, {who} is within the company standard on pending calls and CSS. "
-              "Keep it there.", ""]
+              "Maintain it.", ""]
 
     if one and d.get("oldest_calls") and pending_gap:
-        L.append("Close these first (oldest calls):")
+        L.append("These must be closed first (oldest calls):")
         L += [f"- {t}" + (f" ({c})" if c else "") + f": {n} days old" for t, c, n in d["oldest_calls"]]
         L.append("")
     if not one and d.get("franchises") and pending_gap:
@@ -131,13 +131,13 @@ def build_mail(analysis: Dict[str, Any], std: Optional[Dict[str, float]] = None)
         if lines:
             L += ["Franchises that must drive their aged calls down:"] + lines + [""]
     if d.get("reasons") and pending_gap:
-        L.append("Clear the main blockers:")
+        L.append("Clear these blockers without delay:")
         L += [f"- {n}: {t:,} calls" for n, t in d["reasons"]]
         L.append("")
 
     if gaps:
-        L += ["Share your closure plan for these calls by end of day and update remarks on every pending call. "
-              "I will review progress tomorrow.", ""]
+        L += ["Send your closure plan for these calls by end of day and update remarks on every pending call. "
+              "Progress will be reviewed tomorrow and I expect these numbers to come down.", ""]
     L.append("Regards,")
     return subject, "\n".join(L)
 
