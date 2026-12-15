@@ -278,7 +278,7 @@ st.markdown(
         display: flex !important;
         flex-wrap: nowrap !important;
         align-items: stretch !important;
-        gap: 10px !important;
+        gap: 8px !important;
         width: 100% !important;
         padding: 7px !important;
         margin: 6px 0 14px 0 !important;
@@ -305,7 +305,7 @@ st.markdown(
         align-items: center !important;
         justify-content: center !important;
         margin: 0 !important;
-        padding: 10px 14px !important;
+        padding: 10px 6px !important;
         border: 1px solid #405465 !important;
         border-radius: 10px !important;
         background: #243442 !important;
@@ -1164,13 +1164,13 @@ _render_upload_time(upload_time_slot)
 
 view_choice = st.radio(
     "Report view",
-    ["Branch-wise", "Franchise-wise", "Executive-wise", "Pending Follow-up", "Franchise Consolidation", "AMC Details", "Closures by Time", "CSS Feedback", "Merge Calls"],
+    ["Branch", "Franchise", "Executive", "Follow-up", "Consolidation", "AMC", "Closures", "CSS", "Merge", "Promise"],
     horizontal=True,
     key="report_view_choice",
     label_visibility="collapsed",
 )
 
-if view_choice == "Branch-wise":
+if view_choice == "Branch":
     st.caption("Branch-level view · Active pending calls ordered only by Days Old, oldest first.")
     if base_analysis is None:
         st.info(status_message or "Upload a Pending Calls report above to see the reports.")
@@ -1181,7 +1181,7 @@ if view_choice == "Branch-wise":
             st.error(f"Could not generate the branch view - {type(exc).__name__}: {exc}")
             st.exception(exc)
 
-elif view_choice == "Franchise-wise":
+elif view_choice == "Franchise":
     st.caption("Select one franchise to generate a shareable update for its franchise group.")
     if base_analysis is None:
         st.info(status_message)
@@ -1214,7 +1214,7 @@ elif view_choice == "Franchise-wise":
             except Exception as exc:
                 st.error(f"Could not generate the selected franchise view ({type(exc).__name__}). Try clearing/re-uploading the source reports, or check the app logs for details.")
 
-elif view_choice == "Pending Follow-up":
+elif view_choice == "Follow-up":
     st.caption("Calls in your old sheet that are no longer pending are filled green.")
     if base_analysis is None:
         st.info(status_message or "Upload a Pending Calls report above first.")
@@ -1227,7 +1227,7 @@ elif view_choice == "Pending Follow-up":
         except Exception as exc:
             st.error(f"Pending Follow-up is unavailable ({type(exc).__name__}: {exc})")
 
-elif view_choice == "Franchise Consolidation":
+elif view_choice == "Consolidation":
     st.caption("Upload all franchise pending sheets to get one Excel with a tab for each remark category.")
     try:
         from pending_consolidation import render_pending_consolidation
@@ -1238,7 +1238,7 @@ elif view_choice == "Franchise Consolidation":
     except Exception as exc:
         st.error(f"Franchise Consolidation is unavailable ({type(exc).__name__}: {exc})")
 
-elif view_choice == "AMC Details":
+elif view_choice == "AMC":
     st.caption("Upload the service-contract export, select your franchises and get their AMC details.")
     try:
         from amc_details import render_amc_details
@@ -1246,7 +1246,7 @@ elif view_choice == "AMC Details":
     except Exception as exc:
         st.error(f"AMC Details is unavailable ({type(exc).__name__}: {exc})")
 
-elif view_choice == "Closures by Time":
+elif view_choice == "Closures":
     st.caption("Select franchises to see calls closed in 9 AM–1 PM, 1 PM–4 PM and 4 PM–8 PM, with the total.")
     if base_analysis is None:
         st.info(status_message or "Upload a Pending Calls report and a Soft Closure report above first.")
@@ -1259,7 +1259,7 @@ elif view_choice == "Closures by Time":
         except Exception as exc:
             st.error(f"Closures by Time is unavailable ({type(exc).__name__}: {exc})")
 
-elif view_choice == "Merge Calls":
+elif view_choice == "Merge":
     st.caption("Paste your existing Excel, upload the franchise pending calls below it and get one list "
                "without duplicates, in the layout you pasted.")
     try:
@@ -1268,7 +1268,16 @@ elif view_choice == "Merge Calls":
     except Exception as exc:
         st.error(f"Merge Calls is unavailable ({type(exc).__name__}: {exc})")
 
-elif view_choice == "CSS Feedback":
+elif view_choice == "Promise":
+    st.caption("Upload yesterday's and today's remarks sheets to see the calls that were promised to close "
+               "(cancel, on field, will close ...) but are still pending.")
+    try:
+        from promise_check import render_promise_check
+        render_promise_check(st)
+    except Exception as exc:
+        st.error(f"Promise Check is unavailable ({type(exc).__name__}: {exc})")
+
+elif view_choice == "CSS":
     st.caption("Customers whose call was closed 0, 1 or 2 days ago (feedback link still live), franchise-wise, "
                "split into Installation and Service calls.")
     if base_analysis is None:
@@ -1316,14 +1325,14 @@ else:
 
 
 # Problem Finder add-on: button-triggered, read-only, isolated so it can never break the views above.
-if base_analysis is not None and view_choice not in ("Pending Follow-up", "Franchise Consolidation", "AMC Details", "Closures by Time", "CSS Feedback", "Merge Calls"):
+if base_analysis is not None and view_choice not in ("Follow-up", "Consolidation", "AMC", "Closures", "CSS", "Merge", "Promise"):
     try:
         from problem_finder import render_problem_finder
         # Follow the open tab: branch, the selected franchise, or the selected executive.
         _pf_mode, _pf_sel = "branch", ""
-        if view_choice == "Franchise-wise" and st.session_state.get("selected_franchise"):
+        if view_choice == "Franchise" and st.session_state.get("selected_franchise"):
             _pf_mode, _pf_sel = "franchise", st.session_state["selected_franchise"]
-        elif view_choice == "Executive-wise" and st.session_state.get("selected_executive"):
+        elif view_choice == "Executive" and st.session_state.get("selected_executive"):
             _pf_mode, _pf_sel = "executive", st.session_state["selected_executive"]
         _pf_branch = get_scoped_analysis(base_analysis, "branch")
         _pf_view = _pf_branch if _pf_mode == "branch" else get_scoped_analysis(base_analysis, _pf_mode, _pf_sel)
@@ -1336,14 +1345,14 @@ if base_analysis is not None and view_choice not in ("Pending Follow-up", "Franc
 
 # Closure Progress add-on: first Pending report = reference, later reports show closure improvement.
 # Read-only and isolated, so it can never break the views above.
-if base_analysis is not None and view_choice not in ("Pending Follow-up", "Franchise Consolidation", "AMC Details", "Closures by Time", "CSS Feedback", "Merge Calls"):
+if base_analysis is not None and view_choice not in ("Follow-up", "Consolidation", "AMC", "Closures", "CSS", "Merge", "Promise"):
     try:
         from closure_progress import render_closure_progress
         # Follow the open tab: whole branch, the selected franchise, or the selected executive.
         _cp_mode, _cp_sel = "branch", ""
-        if view_choice == "Franchise-wise" and st.session_state.get("selected_franchise"):
+        if view_choice == "Franchise" and st.session_state.get("selected_franchise"):
             _cp_mode, _cp_sel = "franchise", st.session_state["selected_franchise"]
-        elif view_choice == "Executive-wise" and st.session_state.get("selected_executive"):
+        elif view_choice == "Executive" and st.session_state.get("selected_executive"):
             _cp_mode, _cp_sel = "executive", st.session_state["selected_executive"]
         render_closure_progress(st, base_analysis, _cp_mode, _cp_sel)
     except Exception as _cp_exc:
