@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import csv
 import io
+import re
 from datetime import datetime
 
 import pandas as pd
@@ -140,6 +141,34 @@ def merge(headers, pasted_rows, calls: dict, add_new: bool = True) -> dict:
             "updated": updated, "closed": closed, "added": added, "tcol": tcol}
 
 
+# ---------------------------------------------------------------- age filter
+AGE_CHOICES = ["All calls", "3 days and above", "5 days and above", "7 days and above", "10 days and above",
+               "15 days and above", "30 days and above", "Custom..."]
+
+
+def _days(v):
+    """Number of days from a cell like '7', '7.0' or '7 days'; None when there is no number."""
+    m = re.search(r"\d+(?:\.\d+)?", str(v or ""))
+    return float(m.group()) if m else None
+
+
+def filter_by_age(headers, rows, min_days: int, keep_unknown: bool = True) -> tuple:
+    """Keep rows whose Days Old >= min_days. Returns (rows, number_without_a_days_value)."""
+    dcol = next((i for i, h in enumerate(headers) if HEADER_FIELD.get(E.norm(h)) == "Days Old"), None)
+    if dcol is None or min_days <= 0:
+        return rows, 0
+    out, unknown = [], 0
+    for r in rows:
+        d = _days(r[dcol])
+        if d is None:
+            unknown += 1
+            if keep_unknown:
+                out.append(r)
+        elif d >= min_days:
+            out.append(r)
+    return out, unknown
+
+
 # ---------------------------------------------------------------- output
 def to_tsv(headers, rows, header: bool = True) -> str:
     clean = lambda v: str(v).replace("\t", " ").replace("\r", " ").replace("\n", " ")
@@ -207,7 +236,24 @@ def render_merge_calls(st) -> None:
         st.caption(f"{res['closed']} call(s) are closed in the uploaded reports: noted in their remarks.")
     if not files:
         st.caption("No franchise reports uploaded yet: only duplicates inside the pasted Excel were removed.")
-    st.dataframe(pd.DataFrame(res["rows"], columns=headers), hide_index=True, use_container_width=True)
+    # ---- age filter (applies to the table, the copy box and the Excel download)
+    has_days = any(HEADER_FIELD.get(E.norm(h)) == "Days Old" for h in headers)
+    min_days, keep_unknown, out_rows = 0, True, res["rows"]
+    if has_days:
+        f1, f2 = st.columns([2, 3])
+        choice = f1.selectbox("Select calls by age", AGE_CHOICES, key="dedupe_age")
+        if choice == "Custom...":
+            min_days = int(f1.number_input("Days and above", min_value=1, value=7, step=1, key="dedupe_age_n"))
+        elif choice != "All calls":
+            min_days = int(choice.split()[0])
+        if min_days:
+            keep_unknown = f2.checkbox("Keep calls that have no Days Old value", value=True, key="dedupe_age_unk")
+            out_rows, unknown = filter_by_age(headers, res["rows"], min_days, keep_unknown)
+            st.caption(f"Showing {len(out_rows)} of {n_out} calls that are {min_days} days old or more"
+                       + (f" ({unknown} without a Days Old value)." if unknown else "."))
+    else:
+        st.caption("Age selection is not available: the pasted Excel has no 'Days Old' column.")
+    st.dataframe(pd.DataFrame(out_rows, columns=headers), hide_index=True, use_container_width=True)
     if res["removed"]:
         with st.expander(f"Removed duplicate rows ({len(res['removed'])})"):
             st.dataframe(pd.DataFrame(res["removed"], columns=["Ticket No", "Franchise Name",
@@ -215,8 +261,8 @@ def render_merge_calls(st) -> None:
                          hide_index=True, use_container_width=True)
     header = st.checkbox("Include the header row", value=True, key="dedupe_header")
     st.markdown("**Copy and paste into Excel** (copy icon at the top right of the box, then paste into cell A1)")
-    st.code(to_tsv(headers, res["rows"], header), language=None)
-    st.download_button("↓  Download Excel", data=to_excel(headers, res["rows"], res["removed"]),
+    st.code(to_tsv(headers, out_rows, header), language=None)
+    st.download_button("↓  Download Excel", data=to_excel(headers, out_rows, res["removed"]),
                        file_name=f"unique_calls_{datetime.now():%Y-%m-%d}.xlsx",
                        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                        key="dedupe_download")
