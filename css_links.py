@@ -18,7 +18,7 @@ KINDS = {"INSTALLATION CALL": "Installation", "SERVICE CALL": "Service"}
 STILL_OPEN = ("negativeresponse", "cancel", "assigned", "reallocation")     # soft-closure rows that are not real closures
 COLUMNS = ["Franchise", "Customer Name", "Ticket No", "Call Type", "Product", "Model", "Closed On", "Days Since Closure",
            "Technician", "Dealer", "Feedback"]
-WIDTHS = [36, 28, 14, 14, 9, 28, 13, 10, 24, 30, 12]
+WIDTHS = [36, 28, 14, 14, 9, 28, 21, 10, 24, 30, 12]
 
 
 def css_calls(analysis: Dict[str, Any]) -> Dict[str, Any]:
@@ -89,20 +89,45 @@ def summary_table(frame: pd.DataFrame) -> pd.DataFrame:
     return out
 
 
+def coverage_table(frame: pd.DataFrame) -> pd.DataFrame:
+    """Feedback coverage per franchise: closed customers, feedback received / pending and Coverage %
+    (received / closed). Needs the CSS report, so `frame` must be the full (unfiltered) list."""
+    rows = []
+    for name, g in frame.groupby("Franchise"):
+        got = int((g["Feedback"] == "Received").sum())
+        rows.append({"Franchise": name,
+                     "Installation closed": int((g["Call Type"] == "Installation").sum()),
+                     "Service closed": int((g["Call Type"] == "Service").sum()),
+                     "Total closed": len(g), "Feedback received": got, "Feedback pending": len(g) - got,
+                     "Coverage %": round(100 * got / len(g), 1)})
+    out = pd.DataFrame(rows).sort_values(["Coverage %", "Franchise"], key=lambda s: s.str.casefold()
+                                         if s.dtype == object else s).reset_index(drop=True)
+    if not out.empty:
+        tot, got = int(out["Total closed"].sum()), int(out["Feedback received"].sum())
+        out.loc[len(out)] = ["Total", int(out["Installation closed"].sum()), int(out["Service closed"].sum()),
+                             tot, got, tot - got, round(100 * got / tot, 1) if tot else 0.0]
+    return out
+
+
 def _shown(frame: pd.DataFrame) -> pd.DataFrame:
     s = frame.copy()
-    s["Closed On"] = pd.to_datetime(s["Closed On"]).dt.strftime("%d.%m.%Y")
+    s["Closed On"] = pd.to_datetime(s["Closed On"]).dt.strftime("%d.%m.%Y %I:%M %p").str.replace(r"^(\S+ )0", r"\1", regex=True)   # 17.12.2026 10:30 AM
     s["Days Since Closure"] = s["Days Since Closure"].map(AGES)
     return s[COLUMNS]
 
 
-def to_excel(frame: pd.DataFrame) -> bytes:
+def to_excel(frame: pd.DataFrame, coverage: pd.DataFrame = None) -> bytes:
     from openpyxl import Workbook
     wb = Workbook()
     summary = summary_table(frame)
     ws = wb.active
     ws.title = "Summary"
     _write(ws, list(summary.columns), summary.values.tolist(), [36] + [14] * (len(summary.columns) - 1), True)
+    if coverage is not None and not coverage.empty:
+        ws = wb.create_sheet("Coverage")
+        _write(ws, list(coverage.columns), coverage.values.tolist(), [36] + [16] * (len(coverage.columns) - 1), True)
+        for r in range(2, ws.max_row + 1):
+            ws.cell(r, len(coverage.columns)).number_format = '0.0"%"'
     for kind in KINDS.values():
         ws = wb.create_sheet(kind)
         shown = _shown(frame[frame["Call Type"] == kind])
@@ -138,6 +163,15 @@ def render_css_links(st, base_analysis) -> None:
     options = sorted(frame["Franchise"].unique(), key=str.casefold)
     chosen = st.multiselect("Select franchises (leave empty for all)", options, key="css_franchises")
     view = frame[frame["Franchise"].isin(chosen)] if chosen else frame
+    coverage = None
+    if res["has_feedback"]:
+        full = res["frame"]                       # coverage is always worked out on ALL closed customers
+        coverage = coverage_table(full[full["Franchise"].isin(chosen)] if chosen else full)
+        st.markdown("**Feedback coverage by franchise** (customers who gave feedback ÷ customers closed)")
+        st.dataframe(coverage, hide_index=True, use_container_width=True,
+                     column_config={"Coverage %": st.column_config.ProgressColumn(
+                         "Coverage %", min_value=0, max_value=100, format="%.1f%%")})
+        st.markdown("**Closed customers by age**")
     st.dataframe(summary_table(view), hide_index=True, use_container_width=True)
     if chosen:
         tabs = st.tabs([f"Installation ({int((view['Call Type'] == 'Installation').sum())})",
@@ -152,6 +186,6 @@ def render_css_links(st, base_analysis) -> None:
                                  height=min(40 + 35 * len(part), 600))
     else:
         st.caption("Select one or more franchises to see their customers.")
-    st.download_button("↓  Download CSS feedback list (Excel)", data=to_excel(view),
+    st.download_button("↓  Download CSS feedback list (Excel)", data=to_excel(view, coverage),
                        file_name=f"css_feedback_links_{datetime.now():%Y-%m-%d}.xlsx",
                        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", key="css_download")

@@ -492,7 +492,7 @@ def parse_uploaded_files(files) -> tuple[list[dict], list[str]]:
         except Exception as exc:
             errors.append(f"{file.name}: {exc}")
     return reports, errors
-@st.cache_resource(show_spinner=False, max_entries=4)
+@st.cache_resource(show_spinner=False, max_entries=2, ttl=7200)
 def cached_parse_reports(fingerprint: str, _files):
     """Parse each uploaded file once. Keyed by a short fingerprint (the file bytes are never re-hashed or
     copied on a rerun), and the same objects are handed back instantly."""
@@ -569,7 +569,7 @@ def latest_candidates_for_type(reports: list[dict], report_type: str, cutoff_dat
     return default, candidates, True
 
 
-@st.cache_resource(show_spinner=False, max_entries=8)
+@st.cache_resource(show_spinner=False, max_entries=3, ttl=7200)
 def cached_analyze_selected(fingerprint: str, _files,
                            selected_orders_tuple: tuple[tuple[str, int], ...],
                            analysis_date_text: str):
@@ -606,7 +606,7 @@ def get_scoped_analysis(base_analysis: dict, scope_mode: str, selection: str = "
     st.session_state.setdefault("_timings", {})[f"scope {scope_mode}"] = round(_t.perf_counter() - _t0, 2)
     cache[key] = result
     # Bound session memory when executives move through many franchises.
-    while len(cache) > 18:
+    while len(cache) > 8:
         cache.pop(next(iter(cache)))
     return result
 
@@ -685,7 +685,7 @@ def render_interactive_heatmap(va: dict, group: str, view_key: str, name_suffix:
               int(va.get("current_unique_tickets", 0)), ENGINE_VERSION)
     if gt_key not in gt_cache:
         gt_cache[gt_key] = build_group_table(va, group)
-        while len(gt_cache) > 12:
+        while len(gt_cache) > 6:
             gt_cache.pop(next(iter(gt_cache)))
     table = gt_cache[gt_key]
     rows, total, day = table["rows"], table["total"], table["closure_day"]
@@ -719,7 +719,7 @@ def render_interactive_heatmap(va: dict, group: str, view_key: str, name_suffix:
             styles.append(st_row)
         styler = df.style.apply(lambda _d: pd.DataFrame(styles, index=df.index, columns=df.columns), axis=None)
         view_cache[vkey] = (df, styler)
-        while len(view_cache) > 12:
+        while len(view_cache) > 6:
             view_cache.pop(next(iter(view_cache)))
     df, styler = view_cache[vkey]
 
@@ -761,7 +761,7 @@ def render_interactive_heatmap(va: dict, group: str, view_key: str, name_suffix:
                 dd_key = (gt_key, label, threshold)
                 if dd_key not in dd_cache:
                     dd_cache[dd_key] = drilldown_calls(va, group, label, threshold)
-                    while len(dd_cache) > 60:
+                    while len(dd_cache) > 20:
                         dd_cache.pop(next(iter(dd_cache)))
                 nxt = {t: n for (_, t), (_, n) in zip(AGE_THRESHOLDS, AGE_THRESHOLDS[1:])}
                 what_txt = ("Total Pending" if threshold is None else
@@ -1042,7 +1042,7 @@ def render_outputs(view_analysis: dict, view_key: str, name_suffix: str = "") ->
     try:
         if cache_key not in image_cache:
             image_cache[cache_key] = _build_report_png(pick, view_analysis, show_coverage)
-            while len(image_cache) > 40:
+            while len(image_cache) > 12:
                 image_cache.pop(next(iter(image_cache)))
         png = image_cache[cache_key]
     except Exception as exc:
@@ -1129,6 +1129,8 @@ if uploaded:
                 upload_fingerprint, uploaded, tuple(sorted(report_selection_orders.items())), selected_analysis_date.isoformat()
             )
         st.session_state["_timings"]["analyse"] = round(_tm_mod.perf_counter() - _t_an, 2)
+        import gc as _gc
+        _gc.collect()                                  # hand back memory from the previous upload
 
     elif reports:
         status_message = "Files were uploaded, but no Pending Calls report was detected. Please include a Pending Calls report; Soft Closure and Customer Satisfaction files are supporting reports."
@@ -1164,7 +1166,7 @@ _render_upload_time(upload_time_slot)
 
 view_choice = st.radio(
     "Report view",
-    ["Branch", "Franchise", "Executive", "Follow-up", "Consolidation", "AMC", "Closures", "CSS", "NR", "Merge", "Promise"],
+    ["Branch", "Franchise", "Executive", "Follow-up", "Consolidation", "AMC", "Closures", "CSS", "NR", "Promise"],
     horizontal=True,
     key="report_view_choice",
     label_visibility="collapsed",
@@ -1259,15 +1261,6 @@ elif view_choice == "Closures":
         except Exception as exc:
             st.error(f"Closures by Time is unavailable ({type(exc).__name__}: {exc})")
 
-elif view_choice == "Merge":
-    st.caption("Paste your existing Excel, upload the franchise pending calls below it and get one list "
-               "without duplicates, in the layout you pasted.")
-    try:
-        from merge_calls import render_merge_calls
-        render_merge_calls(st)
-    except Exception as exc:
-        st.error(f"Merge Calls is unavailable ({type(exc).__name__}: {exc})")
-
 elif view_choice == "Promise":
     st.caption("Upload yesterday's and today's remarks sheets to see the calls that were promised to close "
                "(cancel, on field, will close ...) but are still pending.")
@@ -1336,7 +1329,7 @@ else:
 
 
 # Problem Finder add-on: button-triggered, read-only, isolated so it can never break the views above.
-if base_analysis is not None and view_choice not in ("Follow-up", "Consolidation", "AMC", "Closures", "CSS", "NR", "Merge", "Promise"):
+if base_analysis is not None and view_choice not in ("Follow-up", "Consolidation", "AMC", "Closures", "CSS", "NR", "Promise"):
     try:
         from problem_finder import render_problem_finder
         # Follow the open tab: branch, the selected franchise, or the selected executive.
@@ -1356,7 +1349,7 @@ if base_analysis is not None and view_choice not in ("Follow-up", "Consolidation
 
 # Closure Progress add-on: first Pending report = reference, later reports show closure improvement.
 # Read-only and isolated, so it can never break the views above.
-if base_analysis is not None and view_choice not in ("Follow-up", "Consolidation", "AMC", "Closures", "CSS", "NR", "Merge", "Promise"):
+if base_analysis is not None and view_choice not in ("Follow-up", "Consolidation", "AMC", "Closures", "CSS", "NR", "Promise"):
     try:
         from closure_progress import render_closure_progress
         # Follow the open tab: whole branch, the selected franchise, or the selected executive.

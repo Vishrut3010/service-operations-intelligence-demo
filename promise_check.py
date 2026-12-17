@@ -12,7 +12,31 @@ from openpyxl import Workbook
 
 import service_ops_engine_v3 as E
 from pending_consolidation import _write
-from merge_calls import read_reports          # same reader as Merge Calls (wide header-name matching)
+import pending_paste as PP
+
+# Extra header names the franchise sheets may use for the same thing, added on top of pending_paste.FIELDS
+# for this tab only (restored afterwards so the other tabs behave exactly as before).
+EXTRA_ALIASES = {
+    "Customer": ["customer", "custname", "name"],
+    "Days Old": ["dayold", "days", "ageing", "agedays", "pendingdays"],
+    "Pending Reason": ["reason", "pendingreasons", "reasonforpending"],
+    "Remarks": ["comment", "comments", "franchiseremarks", "remarksbyfranchise", "latestremarks", "update"],
+    "Part": ["sparedesc", "sparedescription", "partdescription"],
+    "Part Code": ["sparecode", "partno", "spare"],
+    "ETC": ["etcdate", "expectedclosuredate"],
+}
+
+
+def read_reports(files) -> tuple:
+    saved = {k: list(v) for k, v in PP.FIELDS.items()}
+    try:
+        for field, extra in EXTRA_ALIASES.items():
+            PP.FIELDS[field] = PP.FIELDS.get(field, []) + [a for a in extra if a not in PP.FIELDS.get(field, [])]
+        return PP.read_reports(files)
+    finally:
+        PP.FIELDS.clear()
+        PP.FIELDS.update(saved)
+
 
 # What a remark must say to count as "supposed to close". Comma separated, editable on screen.
 # Matched as whole words / phrases, ignoring upper / lower case.

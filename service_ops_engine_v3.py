@@ -927,26 +927,25 @@ def soft_closure_ticket_ids_as_of(reports: List[Dict[str, Any]], snapshot_dt: pd
             event_ts = pd.Series(pd.NaT, index=df.index, dtype="datetime64[ns]")
         if closed_col:
             event_ts = event_ts.fillna(_valid_datetime_series(df[closed_col]))
-        for idx, row in df.iterrows():
-            ticket = clean_text(row.get(ticket_col, ""))
-            if not ticket:
-                continue
-            # "All Status" Soft Closure reports also list calls the customer rejected (Negative Response) or that
-            # were re-assigned. They carry a soft-closure date but are still open, so they stay in the pending queue.
-            if status_col and any(m in norm(row.get(status_col, "")) for m in _SOFT_STILL_OPEN_STATUS):
-                continue
-            event_time = event_ts.loc[idx] if idx in event_ts.index else pd.NaT
-            if pd.notna(event_time):
-                if pd.Timestamp(event_time) <= pd.Timestamp(snapshot_dt):
-                    closed_ids.add(ticket)
-            else:
-                # Conservative fallback only when event timestamps are absent: use report-period timing.
-                period_end = report.get("period_end")
-                if period_end is not None and pd.Timestamp(period_end).date() < pd.Timestamp(snapshot_dt).date():
-                    closed_ids.add(ticket)
-                elif (period_end is not None and pd.Timestamp(period_end).date() == pd.Timestamp(snapshot_dt).date()
-                      and pd.Timestamp(report.get("snapshot_dt")) <= pd.Timestamp(snapshot_dt)):
-                    closed_ids.add(ticket)
+        # Vectorised (was a row-by-row iterrows loop that took seconds on 50k+ rows and ran on every rerun).
+        tickets = df[ticket_col].map(clean_text)
+        keep = tickets != ""
+        if status_col:
+            keep &= ~df[status_col].map(lambda v: any(m in norm(v) for m in _SOFT_STILL_OPEN_STATUS))
+        snap = pd.Timestamp(snapshot_dt)
+        has_event = event_ts.reindex(df.index).notna()
+        closed_ids.update(tickets[keep & has_event & (event_ts.reindex(df.index) <= snap)].tolist())
+        # Conservative fallback only when event timestamps are absent: use report-period timing.
+        period_end = report.get("period_end")
+        fallback = False
+        if period_end is not None:
+            if pd.Timestamp(period_end).date() < snap.date():
+                fallback = True
+            elif (pd.Timestamp(period_end).date() == snap.date()
+                  and pd.Timestamp(report.get("snapshot_dt")) <= snap):
+                fallback = True
+        if fallback:
+            closed_ids.update(tickets[keep & ~has_event].tolist())
     return closed_ids
 
 
@@ -959,7 +958,7 @@ def active_pending_data(report: Dict[str, Any], reports: Optional[List[Dict[str,
     hit = _APD_CACHE.get(key)
     if hit is None:
         hit = _active_pending_data_impl(report, reports)
-        if len(_APD_CACHE) > 12:
+        if len(_APD_CACHE) > 4:
             _APD_CACHE.pop(next(iter(_APD_CACHE)))
         _APD_CACHE[key] = (hit, report, reports)      # keep refs so ids stay unique while cached
         hit = _APD_CACHE[key]
