@@ -1164,7 +1164,7 @@ _render_upload_time(upload_time_slot)
 
 view_choice = st.radio(
     "Report view",
-    ["Branch", "Franchise", "Executive", "Follow-up", "Consolidation", "AMC", "Closures", "CSS", "Merge", "Promise"],
+    ["Branch", "Franchise", "Executive", "Follow-up", "Consolidation", "AMC", "Closures", "CSS", "NR", "Merge", "Promise"],
     horizontal=True,
     key="report_view_choice",
     label_visibility="collapsed",
@@ -1291,6 +1291,17 @@ elif view_choice == "CSS":
         except Exception as exc:
             st.error(f"CSS Feedback is unavailable ({type(exc).__name__}: {exc})")
 
+elif view_choice == "NR":
+    st.caption("Negative Response (NR) calls, franchise-wise and executive-wise, split into Installation and Service calls.")
+    if base_analysis is None:
+        st.info(status_message or "Upload a Pending Calls report above first.")
+    else:
+        try:
+            from nr_calls import render_nr_calls
+            render_nr_calls(st, base_analysis)
+        except Exception as exc:
+            st.error(f"NR Calls is unavailable ({type(exc).__name__}: {exc})")
+
 else:
     st.caption("Select your name to generate a personal view across all franchises assigned to you.")
     if base_analysis is None:
@@ -1325,7 +1336,7 @@ else:
 
 
 # Problem Finder add-on: button-triggered, read-only, isolated so it can never break the views above.
-if base_analysis is not None and view_choice not in ("Follow-up", "Consolidation", "AMC", "Closures", "CSS", "Merge", "Promise"):
+if base_analysis is not None and view_choice not in ("Follow-up", "Consolidation", "AMC", "Closures", "CSS", "NR", "Merge", "Promise"):
     try:
         from problem_finder import render_problem_finder
         # Follow the open tab: branch, the selected franchise, or the selected executive.
@@ -1345,7 +1356,7 @@ if base_analysis is not None and view_choice not in ("Follow-up", "Consolidation
 
 # Closure Progress add-on: first Pending report = reference, later reports show closure improvement.
 # Read-only and isolated, so it can never break the views above.
-if base_analysis is not None and view_choice not in ("Follow-up", "Consolidation", "AMC", "Closures", "CSS", "Merge", "Promise"):
+if base_analysis is not None and view_choice not in ("Follow-up", "Consolidation", "AMC", "Closures", "CSS", "NR", "Merge", "Promise"):
     try:
         from closure_progress import render_closure_progress
         # Follow the open tab: whole branch, the selected franchise, or the selected executive.
