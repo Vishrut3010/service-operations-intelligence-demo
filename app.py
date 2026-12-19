@@ -1173,7 +1173,7 @@ _render_upload_time(upload_time_slot)
 
 view_choice = st.radio(
     "Report view",
-    ["Branch", "Franchise", "Executive", "Follow-up", "Consolidation", "AMC", "Closures", "CSS", "NR", "Escalations", "Remarks", "Promise"],
+    ["Branch", "Franchise", "Executive", "Follow-up", "Consolidation", "AMC", "Closures", "CSS", "NR", "Escalations", "Promise"],
     horizontal=True,
     key="report_view_choice",
     label_visibility="collapsed",
@@ -1279,15 +1279,6 @@ elif view_choice == "Escalations":
         except Exception as exc:
             st.error(f"Escalations is unavailable ({type(exc).__name__}: {exc})")
 
-elif view_choice == "Remarks":
-    st.caption("Paste the existing Excel, upload the franchise remarks, pick a day factor and copy the updated sheet "
-               "(old remarks kept, new ones added after \"|\", with the problem category in the last column).")
-    try:
-        from remarks_update import render_remarks_update
-        render_remarks_update(st)
-    except Exception as exc:
-        st.error(f"Remarks Update is unavailable ({type(exc).__name__}: {exc})")
-
 elif view_choice == "Promise":
     st.caption("Upload yesterday's and today's remarks sheets to see the calls that were promised to close "
                "(cancel, on field, will close ...) but are still pending.")
@@ -1356,7 +1347,7 @@ else:
 
 
 # Problem Finder add-on: button-triggered, read-only, isolated so it can never break the views above.
-if base_analysis is not None and view_choice not in ("Follow-up", "Consolidation", "AMC", "Closures", "CSS", "NR", "Escalations", "Remarks", "Promise"):
+if base_analysis is not None and view_choice not in ("Follow-up", "Consolidation", "AMC", "Closures", "CSS", "NR", "Escalations", "Promise"):
     try:
         from problem_finder import render_problem_finder
         # Follow the open tab: branch, the selected franchise, or the selected executive.
@@ -1376,7 +1367,7 @@ if base_analysis is not None and view_choice not in ("Follow-up", "Consolidation
 
 # Closure Progress add-on: first Pending report = reference, later reports show closure improvement.
 # Read-only and isolated, so it can never break the views above.
-if base_analysis is not None and view_choice not in ("Follow-up", "Consolidation", "AMC", "Closures", "CSS", "NR", "Escalations", "Remarks", "Promise"):
+if base_analysis is not None and view_choice not in ("Follow-up", "Consolidation", "AMC", "Closures", "CSS", "NR", "Escalations", "Promise"):
     try:
         from closure_progress import render_closure_progress
         # Follow the open tab: whole branch, the selected franchise, or the selected executive.
