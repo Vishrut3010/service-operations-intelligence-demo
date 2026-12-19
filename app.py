@@ -280,15 +280,18 @@ st.markdown(
         align-items: stretch !important;
         gap: 8px !important;
         width: 100% !important;
-        padding: 7px !important;
+        box-sizing: border-box !important;
+        overflow-x: auto !important;
+        scrollbar-width: none !important;
+        padding: 6px !important;
         margin: 6px 0 14px 0 !important;
         background: #151F29 !important;
         border: 1px solid #344657 !important;
         border-radius: 14px !important;
       }
       div[data-testid="stRadio"] div[role="radiogroup"] > div[data-baseweb="radio"] {
-        flex: 1 1 0 !important;
-        min-width: 0 !important;
+        flex: 1 1 auto !important;
+        min-width: max-content !important;
         margin: 0 !important;
         padding: 0 !important;
         border: 0 !important;
@@ -300,12 +303,12 @@ st.markdown(
       div[data-testid="stRadio"] div[role="radiogroup"] label {
         box-sizing: border-box !important;
         width: 100% !important;
-        min-height: 48px !important;
+        min-height: 40px !important;
         display: flex !important;
         align-items: center !important;
         justify-content: center !important;
         margin: 0 !important;
-        padding: 10px 6px !important;
+        padding: 8px 16px !important;
         border: 1px solid #405465 !important;
         border-radius: 10px !important;
         background: #243442 !important;
@@ -326,6 +329,8 @@ st.markdown(
         font-weight: 800 !important;
       }
       div[data-testid="stRadio"] div[role="radiogroup"] label > div:first-child { display: none !important; }
+      div[data-testid="stRadio"] div[role="radiogroup"] label > div:not(:has([data-testid="stMarkdownContainer"])),
+      div[data-testid="stRadio"] div[role="radiogroup"] label input { display: none !important; }
       div[data-testid="stRadio"] div[role="radiogroup"] > div[data-baseweb="radio"]:has(input:checked) label,
       div[data-testid="stRadio"] div[role="radiogroup"] label:has(input:checked),
       div[data-testid="stRadio"] div[role="radiogroup"] label[aria-checked="true"] {
@@ -355,7 +360,9 @@ st.markdown(
         margin: 0 !important;
         font-size: 14px !important;
         line-height: 1.25 !important;
-        white-space: normal !important;
+        white-space: nowrap !important;
+        word-break: keep-all !important;
+        overflow-wrap: normal !important;
         text-align: center !important;
       }
       div[data-testid="stRadio"] div[role="radiogroup"] input:focus-visible + div {
@@ -411,7 +418,7 @@ st.markdown(
         .hero h1 { font-size: 22px; }
         .hero p { font-size: 12px; }
         div[data-testid="stRadio"] div[role="radiogroup"] { gap: 5px !important; padding: 5px !important; }
-        div[data-testid="stRadio"] div[role="radiogroup"] label { padding: 8px 5px !important; min-height: 43px !important; }
+        div[data-testid="stRadio"] div[role="radiogroup"] label { padding: 7px 11px !important; min-height: 38px !important; }
         div[data-testid="stRadio"] div[role="radiogroup"] label p { font-size: 11px !important; }
       }
     </style>
