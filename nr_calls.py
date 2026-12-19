@@ -16,8 +16,8 @@ from pending_consolidation import _write
 KINDS = ["Installation", "Service"]
 NR_MARKERS = ("negativeresponse",)                 # same wording the engine uses for this status
 COLUMNS = ["Franchise", "Executive", "Ticket No", "Customer Name", "Call Type", "Product", "Model",
-           "Call Booked On", "Days Old", "Status", "Pending Reason", "Technician", "Scheduled Date", "Escalation"]
-WIDTHS = [34, 26, 14, 28, 14, 10, 26, 14, 9, 18, 28, 24, 14, 14]
+           "Call Booked On", "Days Old", "Technician", "Scheduled Date", "Escalation"]
+WIDTHS = [34, 26, 14, 28, 14, 10, 26, 14, 9, 24, 14, 14]
 AGE_FILTERS = {                                    # Days Old of the call
     "All ages": lambda d: d >= 0,
     "1 day old": lambda d: d == 1,
@@ -69,8 +69,6 @@ def nr_calls(analysis: Dict[str, Any]) -> Dict[str, Any]:
         "Product": pick(["Product"]), "Model": pick(["Model"]),
         "Call Booked On": _date(pd.Series(pick(["Call Book Date"]), dtype=object)).to_numpy(),
         "Days Old": pd.to_numeric(pd.Series(pick(["Days Old"])), errors="coerce").fillna(0).astype(int).to_numpy(),
-        "Status": pick(["Status", "Call Status"]),
-        "Pending Reason": pick(["Pending Reason", "Pendency Reason"]),
         "Technician": pick(["Technician Name"]),
         "Scheduled Date": _date(pd.Series(pick(["Scheduled date", "Schedule Date", "Scheduled Date"]), dtype=object)).to_numpy(),
         "Escalation": pick(["Escalation Level", "ESCLATION LEVEL"]),
