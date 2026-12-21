@@ -76,6 +76,14 @@ def collect(analysis: Dict[str, Any]) -> Dict[str, Any]:
         d["reasons"] = [(E.clean_text(r["Reason"]), int(r["Tickets"])) for _, r in rs.iterrows()]
     except Exception:
         d["reasons"] = []
+    try:                                           # ticket IDs of NR and escalated calls
+        from nr_calls import nr_calls
+        from escalation_calls import escalation_calls
+        for key, fn in (("nr_ids", nr_calls), ("esc_ids", escalation_calls)):
+            f = fn(analysis).get("frame")
+            d[key] = [str(x) for x in f["Ticket No"] if str(x)] if f is not None else []
+    except Exception as exc:
+        d["ids_error"] = f"{type(exc).__name__}: {exc}"
     return d
 
 
@@ -108,6 +116,14 @@ def build_mail(analysis: Dict[str, Any], std: Optional[Dict[str, float]] = None,
             txt += "\n   Not Happy tickets: " + ", ".join(ids[:15]) + (f" and {len(ids) - 15} more" if len(ids) > 15 else "")
         gaps.append(txt)
 
+    if add_blockers:
+        if d.get("ids_error"):
+            L += ["[Could not list NR and escalation ticket IDs - " + d["ids_error"] + "]", ""]
+        extra = [(label, d.get(key)) for label, key in (("NR (Negative Response) tickets", "nr_ids"),
+                                                       ("Escalation tickets", "esc_ids"))]
+    else:
+        extra = []
+
     if gaps:
         L.append(f"As of {snap:%d %b %Y, %I:%M %p}, {who} is below the company standard in the following areas. "
                  "This needs to be corrected immediately.")
@@ -136,6 +152,10 @@ def build_mail(analysis: Dict[str, Any], std: Optional[Dict[str, float]] = None,
         L.append("Clear these blockers without delay:")
         L += [f"- {n}: {t:,} calls" for n, t in d["reasons"]]
         L.append("")
+
+    for label, ids in extra:                       # every ID, so none is missed
+        if ids:
+            L += [f"{label} ({len(ids)}): " + ", ".join(ids), ""]
 
     if pending_gap:
         L += ["Send your closure plan for these calls by end of day and update remarks on every pending call. "
