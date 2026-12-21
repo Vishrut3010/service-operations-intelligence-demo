@@ -79,23 +79,24 @@ def collect(analysis: Dict[str, Any]) -> Dict[str, Any]:
     return d
 
 
-def build_mail(analysis: Dict[str, Any], std: Optional[Dict[str, float]] = None) -> Tuple[str, str]:
-    """A directive mail: only the areas where the franchise is behind the standard, each with the standard,
-    where they stand, the gap, and the instruction to drive it back to standard."""
+def build_mail(analysis: Dict[str, Any], std: Optional[Dict[str, float]] = None,
+               add_pending: bool = False, add_blockers: bool = False) -> Tuple[str, str]:
+    """A directive mail about CSS. Pending calls and blockers go in only when asked for, and each area
+    appears only if it is behind the standard."""
     s = {**DEFAULT_STANDARDS, **(std or {})}
     d = collect(analysis)
     snap = pd.Timestamp(d["snap"])
     one = d["mode"] != "branch"                       # a mail to one franchise / executive
     who = d["scope"] if one else "the branch"
-    subject = f"Action required - {d['scope']} - {snap:%d %b %Y}"
+    subject = f"Action required - {'CSS - ' if not (add_pending or add_blockers) else ''}{d['scope']} - {snap:%d %b %Y}"
     L: List[str] = [f"Dear {d['scope']} Team," if one else "Dear Team,", ""]
 
     gaps: List[str] = []
     lag2, lag7 = d["over2"] > int(s["pending_2"]), d["over7"] > int(s["pending_7"])
-    pending_gap = lag2 or lag7                    # anything that meets its standard is left out of the mail
+    pending_gap = add_pending and (lag2 or lag7)   # left out unless asked for and behind standard
     for label, actual, limit in (("Pending more than 2 days", d["over2"], int(s["pending_2"])),
                                  ("Pending 7+ days", d["over7"], int(s["pending_7"]))):
-        if actual > limit:
+        if add_pending and actual > limit:
             gaps.append(f"{label}\n   Standard: {limit:,}   |   Now: {actual:,}   |   Gap: {actual - limit:,}\n"
                         f"   Bring this down to {limit:,}. Every one of these calls must be closed or escalated.")
     css = d.get("css_pct")
@@ -114,8 +115,9 @@ def build_mail(analysis: Dict[str, Any], std: Optional[Dict[str, float]] = None)
         for i, g in enumerate(gaps, 1):
             L += [f"{i}. {g}", ""]
     else:
-        L += [f"As of {snap:%d %b %Y, %I:%M %p}, {who} is within the company standard on pending calls and CSS. "
-              "Maintain it.", ""]
+        checked = " and ".join((["CSS"] if css is not None else []) + (["pending calls"] if add_pending else []))
+        L += [f"As of {snap:%d %b %Y, %I:%M %p}, {who} is within the company standard on {checked}. Maintain it."
+              if checked else f"As of {snap:%d %b %Y, %I:%M %p}, no CSS feedback is available for {who}.", ""]
 
     if one and d.get("oldest_calls") and pending_gap:
         L.append("These must be closed first (oldest calls):")
@@ -130,14 +132,17 @@ def build_mail(analysis: Dict[str, Any], std: Optional[Dict[str, float]] = None)
                 lines.append(f"- {n}: " + ", ".join(parts))
         if lines:
             L += ["Franchises that must drive their aged calls down:"] + lines + [""]
-    if d.get("reasons") and pending_gap:
+    if add_blockers and d.get("reasons"):
         L.append("Clear these blockers without delay:")
         L += [f"- {n}: {t:,} calls" for n, t in d["reasons"]]
         L.append("")
 
-    if gaps:
+    if pending_gap:
         L += ["Send your closure plan for these calls by end of day and update remarks on every pending call. "
               "Progress will be reviewed tomorrow and I expect these numbers to come down.", ""]
+    elif gaps:
+        L += ["Send your CSS improvement plan by end of day. "
+              "Progress will be reviewed tomorrow and I expect the CSS to improve.", ""]
     L.append("Regards,")
     return subject, "\n".join(L)
 
@@ -154,6 +159,9 @@ def render_mail_draft(st, analysis: Dict[str, Any], key: str) -> None:
         std = {"pending_2": a.number_input("Pending >2 days (max)", 0, 10000, DEFAULT_STANDARDS["pending_2"], key=f"std2_{key}"),
                "pending_7": b.number_input("Pending 7+ days (max)", 0, 10000, DEFAULT_STANDARDS["pending_7"], key=f"std7_{key}"),
                "css": c.number_input("CSS % (95 and above)", 0, 100, DEFAULT_STANDARDS["css"], key=f"stdc_{key}")}
+    x, y = st.columns(2)
+    add_pending = x.checkbox("Add pending calls", key=f"mail_pending_{key}")
+    add_blockers = y.checkbox("Add other points (blockers)", key=f"mail_blockers_{key}")
     target = analysis
     if analysis.get("scope_mode", "branch") == "branch":
         pri = analysis.get("priorities")
@@ -168,7 +176,7 @@ def render_mail_draft(st, analysis: Dict[str, Any], key: str) -> None:
                     st.error(f"Could not prepare {pick} - {type(exc).__name__}: {exc}")
                     return
     try:
-        subject, body = build_mail(target, std)
+        subject, body = build_mail(target, std, add_pending, add_blockers)
     except Exception as exc:
         st.error(f"Could not draft the mail - {type(exc).__name__}: {exc}")
         return
