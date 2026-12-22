@@ -14,9 +14,15 @@ import service_ops_engine_v3 as E
 from pending_consolidation import _write
 
 KINDS = ["Installation", "Service"]
+DOP_ALIASES = ["DOP", "D.O.P", "Date of Purchase", "Purchase Date", "DOP Date", "Invoice Date"]
+
+
+def _cols(frame):
+    """DOP is shown only when the Pending Calls report actually carries it."""
+    return [c for c in COLUMNS if c != "DOP" or (frame["DOP"] != "").any()]
 NR_MARKERS = ("negativeresponse",)                 # same wording the engine uses for this status
 COLUMNS = ["Franchise", "Executive", "Ticket No", "Customer Name", "Call Type", "Product", "Model",
-           "Call Booked On", "Days Old", "Technician", "Scheduled Date", "Escalation"]
+           "Call Booked On", "Days Old", "Technician", "DOP", "Escalation"]
 WIDTHS = [34, 26, 14, 28, 14, 10, 26, 14, 9, 24, 14, 14]
 AGE_FILTERS = {                                    # Days Old of the call
     "All ages": lambda d: d >= 0,
@@ -70,7 +76,7 @@ def nr_calls(analysis: Dict[str, Any]) -> Dict[str, Any]:
         "Call Booked On": _date(pd.Series(pick(["Call Book Date"]), dtype=object)).to_numpy(),
         "Days Old": pd.to_numeric(pd.Series(pick(["Days Old"])), errors="coerce").fillna(0).astype(int).to_numpy(),
         "Technician": pick(["Technician Name"]),
-        "Scheduled Date": _date(pd.Series(pick(["Scheduled date", "Schedule Date", "Scheduled Date"]), dtype=object)).to_numpy(),
+        "DOP": _date(pd.Series(pick(DOP_ALIASES), dtype=object)).to_numpy(),            # date of purchase
         "Escalation": pick(["Escalation Level", "ESCLATION LEVEL"]),
     })
     out["frame"] = frame.sort_values(["Franchise", "Call Type", "Days Old"], ascending=[True, True, False],
@@ -122,7 +128,8 @@ def to_excel(frame: pd.DataFrame) -> bytes:
         if title == "Other" and part.empty:
             continue
         ws = wb.create_sheet(title)
-        _write(ws, COLUMNS, part.values.tolist(), WIDTHS)
+        cols = _cols(frame)
+        _write(ws, cols, part[cols].values.tolist(), [WIDTHS[COLUMNS.index(c)] for c in cols])
         ws.auto_filter.ref = ws.dimensions
         ws.freeze_panes = "A2"
         for r in range(2, ws.max_row + 1):                       # ticket numbers stay text
@@ -170,7 +177,7 @@ def render_nr_calls(st, base_analysis) -> None:
             if part.empty:
                 st.info(f"No {kind.lower()} NR calls.")
             else:
-                st.dataframe(part[COLUMNS], hide_index=True, use_container_width=True,
+                st.dataframe(part[_cols(frame)], hide_index=True, use_container_width=True,
                              height=min(40 + 35 * len(part), 600))
     st.download_button("↓  Download NR calls (Excel)", data=to_excel(view),
                        file_name=f"nr_calls_{datetime.now():%Y-%m-%d}.xlsx",
