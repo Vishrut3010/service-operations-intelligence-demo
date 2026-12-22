@@ -21,8 +21,9 @@ COLUMNS = ["Franchise", "Customer Name", "Ticket No", "Call Type", "Product", "M
 WIDTHS = [36, 28, 14, 14, 9, 28, 21, 10, 24, 30, 12]
 
 
-def css_calls(analysis: Dict[str, Any]) -> Dict[str, Any]:
-    """Closed Installation / Service calls aged 0-2 days at the analysis date, one row per ticket."""
+def css_calls(analysis: Dict[str, Any], month: bool = False) -> Dict[str, Any]:
+    """Closed Installation / Service calls aged 0-2 days at the analysis date, one row per ticket.
+    month=True: every closure from the 1st of the month up to the last closure in the Soft Closure report."""
     out: Dict[str, Any] = {"frame": None, "today": None, "last_closure": None, "has_feedback": False, "message": ""}
     done, last_day = E._bot_soft_closure_rows(analysis, all_days=True)
     if done is None or done.empty:
@@ -38,7 +39,14 @@ def css_calls(analysis: Dict[str, Any]) -> Dict[str, Any]:
         return out
     closed_at = E._valid_datetime_series(done[sc])
     age = (today - closed_at.dt.normalize()).dt.days
-    keep = age.isin(list(AGES)) & done[ct].map(lambda v: E.norm(v) in {E.norm(k) for k in KINDS})
+    if month:
+        end = closed_at.max().normalize()
+        start = end.replace(day=1)
+        out.update(month_start=start.date(), month_end=end.date())
+        in_window = (closed_at.dt.normalize() >= start) & (closed_at.dt.normalize() <= end)
+    else:
+        in_window = age.isin(list(AGES))
+    keep = in_window & done[ct].map(lambda v: E.norm(v) in {E.norm(k) for k in KINDS})
     if st_col:
         keep &= ~done[st_col].map(lambda v: any(m in E.norm(v) for m in STILL_OPEN))
     keep &= ~E.excluded_executive_mask(done)
@@ -148,13 +156,14 @@ def render_css_links(st, base_analysis) -> None:
                f"latest closure in the Soft Closure report: {pd.Timestamp(res['last_closure']):%d %b %Y}.")
     if pd.Timestamp(res["last_closure"]) < today - pd.Timedelta(days=2):
         st.warning("The Soft Closure report ends before the last 3 days, so it may be an old file.")
+    full_month = css_calls(base_analysis, month=True) if res["has_feedback"] else None
     if res["has_feedback"]:
         show = st.radio("Show", ["Customers who have not given feedback yet", "All closed customers"],
                         horizontal=True, key="css_show")
         if show.startswith("Customers"):
             frame = frame[frame["Feedback"] == "Pending"]
         received = int((res["frame"]["Feedback"] == "Received").sum())
-        st.caption(f"{received:,} of {len(res['frame']):,} closed customers have already given feedback (CSS report).")
+        st.caption(f"{received:,} of {len(res['frame']):,} closed customers (last 3 days) have already given feedback (CSS report).")
     else:
         st.caption("Upload a Customer Satisfaction (CSS) report at the top to leave out customers who already gave feedback.")
     if frame.empty:
@@ -165,9 +174,10 @@ def render_css_links(st, base_analysis) -> None:
     view = frame[frame["Franchise"].isin(chosen)] if chosen else frame
     coverage = None
     if res["has_feedback"]:
-        full = res["frame"]                       # coverage is always worked out on ALL closed customers
+        full = full_month["frame"]                # coverage: ALL closures from the 1st of the month to the last closure
         coverage = coverage_table(full[full["Franchise"].isin(chosen)] if chosen else full)
-        st.markdown("**Feedback coverage by franchise** (customers who gave feedback ÷ customers closed)")
+        st.markdown(f"**Feedback coverage by franchise · {full_month['month_start']:%d %b} to {full_month['month_end']:%d %b %Y}** "
+                    "(customers who gave feedback ÷ customers closed in the month)")
         st.dataframe(coverage, hide_index=True, use_container_width=True,
                      column_config={"Coverage %": st.column_config.ProgressColumn(
                          "Coverage %", min_value=0, max_value=100, format="%.1f%%")})
