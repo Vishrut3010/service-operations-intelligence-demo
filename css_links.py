@@ -71,6 +71,12 @@ def css_calls(analysis: Dict[str, Any], month: bool = False) -> Dict[str, Any]:
         if fb and ctk:
             given = {E.clean_text(t) for t, f in zip(csat_df[ctk], csat_df[fb]) if E.clean_text(f)}
             frame["Feedback"] = frame["Ticket No"].map(lambda t: "Received" if t in given else "Pending")
+            fdc = E.find_col(csat_df, ["FeedBack Date", "Feedback Date"])
+            if fdc:                                  # feedback that came in on the analysis date
+                fday = E._valid_datetime_series(csat_df[fdc]).dt.normalize()
+                tdy = {E.clean_text(t) for t, f, d in zip(csat_df[ctk], csat_df[fb], fday)
+                       if E.clean_text(f) and d == today}
+                frame["_today"] = frame["Ticket No"].isin(tdy)
             out["has_feedback"] = True
     if not out["has_feedback"]:
         frame["Feedback"] = ""
@@ -106,14 +112,15 @@ def coverage_table(frame: pd.DataFrame) -> pd.DataFrame:
         rows.append({"Franchise": name,
                      "Installation closed": int((g["Call Type"] == "Installation").sum()),
                      "Service closed": int((g["Call Type"] == "Service").sum()),
-                     "Total closed": len(g), "Feedback received": got, "Feedback pending": len(g) - got,
+                     "Total closed": len(g), "Feedback received": got,
+                     "Feedback today": int(g["_today"].sum()) if "_today" in g else 0, "Feedback pending": len(g) - got,
                      "Coverage %": round(100 * got / len(g), 1)})
     out = pd.DataFrame(rows).sort_values(["Coverage %", "Franchise"], key=lambda s: s.str.casefold()
                                          if s.dtype == object else s).reset_index(drop=True)
     if not out.empty:
         tot, got = int(out["Total closed"].sum()), int(out["Feedback received"].sum())
         out.loc[len(out)] = ["Total", int(out["Installation closed"].sum()), int(out["Service closed"].sum()),
-                             tot, got, tot - got, round(100 * got / tot, 1) if tot else 0.0]
+                             tot, got, int(out["Feedback today"].sum()), tot - got, round(100 * got / tot, 1) if tot else 0.0]
     return out
 
 

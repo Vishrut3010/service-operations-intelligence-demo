@@ -29,6 +29,9 @@ def feedback_rows(analysis) -> pd.DataFrame:
     out["Feedback"] = fb.map({"HAPPY": "Happy", "OK": "OK", "NOT HAPPY": "Not Happy"}).fillna("Other")
     for g in GROUPS:
         out[g] = out[g].replace("", "Unspecified")
+    day = pd.Timestamp(analysis.get("analysis_date") or pd.Timestamp.today()).normalize()
+    given = E._valid_datetime_series(out["Feedback Date"]).dt.normalize()
+    out["Today"] = given.eq(day).to_numpy()                 # feedback that came in on the analysis date
     return out.reset_index(drop=True)
 
 
@@ -37,6 +40,7 @@ def count_table(rows: pd.DataFrame, by: str) -> pd.DataFrame:
     out = []
     for name, g in [*rows.groupby(by), ("Total", rows)]:
         r = {by: name, "Total Feedback": len(g), **{k: int((g["Feedback"] == k).sum()) for k in kinds}}
+        r["Today"] = int(g["Today"].sum())
         r["CSS %"] = round(100 * (r["Happy"] - r["Not Happy"]) / len(g), 1) if len(g) else None
         out.append(r)
     return pd.DataFrame(out)
@@ -47,6 +51,8 @@ def pick(rows: pd.DataFrame, table: pd.DataFrame, by: str, row: int, column: str
     name = table.iloc[row][by]
     if row != len(table) - 1:
         rows = rows[rows[by] == name]
+    if column == "Today":
+        return rows[rows["Today"]]
     return rows[rows["Feedback"] == column] if column in KINDS + ["Other"] else rows
 
 
@@ -55,6 +61,10 @@ def render_css_feedback(st, base_analysis) -> None:
     if rows.empty:
         st.info("Upload a Customer Satisfaction (CSS) report at the top to see feedback counts.")
         return
+    day = pd.Timestamp(base_analysis.get("analysis_date") or pd.Timestamp.today())
+    a, b = st.columns(2)
+    a.metric(f"Feedback received today ({day:%d %b})", int(rows["Today"].sum()))
+    b.metric("Feedback received (all in report)", len(rows))
     st.markdown("**Feedback received** · click any number to see its tickets")
     for tab, by in zip(st.tabs(["Franchise-wise", "Executive-wise"]), GROUPS):
         with tab:
@@ -65,6 +75,6 @@ def render_css_feedback(st, base_analysis) -> None:
             if cells and cells[0][0] < len(table):
                 row, column = cells[0]
                 part = pick(rows, table, by, row, column)
-                st.markdown(f"**{table.iloc[row][by]} · {column if column in KINDS else 'All feedback'} "
+                st.markdown(f"**{table.iloc[row][by]} · {column if column in KINDS + ['Today'] else 'All feedback'} "
                             f"({len(part)})**")
-                st.dataframe(part, hide_index=True, use_container_width=True)
+                st.dataframe(part.drop(columns="Today"), hide_index=True, use_container_width=True)
