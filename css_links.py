@@ -124,10 +124,27 @@ def coverage_table(frame: pd.DataFrame) -> pd.DataFrame:
     return out
 
 
+def coverage_pick(frame: pd.DataFrame, table: pd.DataFrame, row: int, column: str) -> pd.DataFrame:
+    """Customers behind one clicked number of the coverage table."""
+    if row != len(table) - 1:                                       # last row is the Total
+        frame = frame[frame["Franchise"] == table.iloc[row]["Franchise"]]
+    if column == "Installation closed":
+        return frame[frame["Call Type"] == "Installation"]
+    if column == "Service closed":
+        return frame[frame["Call Type"] == "Service"]
+    if column == "Feedback received":
+        return frame[frame["Feedback"] == "Received"]
+    if column == "Feedback pending":
+        return frame[frame["Feedback"] == "Pending"]
+    if column == "Feedback today":
+        return frame[frame["_today"]] if "_today" in frame else frame.iloc[0:0]
+    return frame
+
+
 def _shown(frame: pd.DataFrame) -> pd.DataFrame:
     s = frame.copy()
     s["Closed On"] = pd.to_datetime(s["Closed On"]).dt.strftime("%d.%m.%Y %I:%M %p").str.replace(r"^(\S+ )0", r"\1", regex=True)   # 17.12.2026 10:30 AM
-    s["Days Since Closure"] = s["Days Since Closure"].map(AGES)
+    s["Days Since Closure"] = s["Days Since Closure"].map(lambda d: AGES.get(d, f"{d} days"))
     return s[COLUMNS]
 
 
@@ -185,9 +202,17 @@ def render_css_links(st, base_analysis) -> None:
         coverage = coverage_table(full[full["Franchise"].isin(chosen)] if chosen else full)
         st.markdown(f"**Feedback coverage by franchise · {full_month['month_start']:%d %b} to {full_month['month_end']:%d %b %Y}** "
                     "(customers who gave feedback ÷ customers closed in the month)")
-        st.dataframe(coverage, hide_index=True, use_container_width=True,
-                     column_config={"Coverage %": st.column_config.ProgressColumn(
-                         "Coverage %", min_value=0, max_value=100, format="%.1f%%")})
+        from css_feedback import clicked
+        st.caption("Click any number to see the customers behind it.")
+        cell = clicked(st, coverage, "css_cov_table", "Franchise",
+                       column_config={"Coverage %": st.column_config.ProgressColumn(
+                           "Coverage %", min_value=0, max_value=100, format="%.1f%%")})
+        if cell and cell[0] < len(coverage):
+            part = coverage_pick(full, coverage, cell[0], cell[1])
+            st.markdown(f"**{coverage.iloc[cell[0]]['Franchise']} · {cell[1]} ({len(part)})**")
+            st.dataframe(_shown(part.assign(**{"Days Since Closure": part["Days Since Closure"]})).assign(
+                **{"Days Since Closure": part["Days Since Closure"].map(lambda d: AGES.get(d, f"{d} days"))}),
+                hide_index=True, use_container_width=True, height=min(40 + 35 * len(part), 600))
         st.markdown("**Closed customers by age**")
     st.dataframe(summary_table(view), hide_index=True, use_container_width=True)
     if chosen:

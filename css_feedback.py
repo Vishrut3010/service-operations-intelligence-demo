@@ -56,6 +56,24 @@ def pick(rows: pd.DataFrame, table: pd.DataFrame, by: str, row: int, column: str
     return rows[rows["Feedback"] == column] if column in KINDS + ["Other"] else rows
 
 
+def clicked(st, table: pd.DataFrame, key: str, first: str, **config):
+    """Show a table whose numbers can be clicked. Returns (row, column) of the clicked cell, or None.
+    Older Streamlit versions cannot select a single cell: then a row is clicked and the number is chosen below."""
+    try:
+        event = st.dataframe(table, hide_index=True, use_container_width=True, on_select="rerun",
+                             selection_mode="single-cell", key=key, **config)
+        cells = event.selection.cells
+        return (cells[0][0], cells[0][1]) if cells else None
+    except Exception:
+        event = st.dataframe(table, hide_index=True, use_container_width=True, on_select="rerun",
+                             selection_mode="single-row", key=key + "_row", **config)
+        if not event.selection.rows:
+            return None
+        column = st.radio("Show tickets for", [c for c in table.columns if c != first and c != "CSS %"],
+                          horizontal=True, key=key + "_col")
+        return event.selection.rows[0], column
+
+
 def render_css_feedback(st, base_analysis) -> None:
     rows = feedback_rows(base_analysis)
     if rows.empty:
@@ -69,11 +87,9 @@ def render_css_feedback(st, base_analysis) -> None:
     for tab, by in zip(st.tabs(["Franchise-wise", "Executive-wise"]), GROUPS):
         with tab:
             table = count_table(rows, by)
-            event = st.dataframe(table, hide_index=True, use_container_width=True, on_select="rerun",
-                                 selection_mode="single-cell", key=f"fb_table_{by}")
-            cells = event.selection.cells
-            if cells and cells[0][0] < len(table):
-                row, column = cells[0]
+            cell = clicked(st, table, f"fb_table_{by}", by)
+            if cell and cell[0] < len(table):
+                row, column = cell
                 part = pick(rows, table, by, row, column)
                 st.markdown(f"**{table.iloc[row][by]} · {column if column in KINDS + ['Today'] else 'All feedback'} "
                             f"({len(part)})**")
