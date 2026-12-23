@@ -1173,7 +1173,7 @@ _render_upload_time(upload_time_slot)
 
 view_choice = st.radio(
     "Report view",
-    ["Branch", "Franchise", "Executive", "Follow-up", "Consolidation", "AMC", "Closures", "CSS", "NR", "Escalations", "Promise", "Bulk Filter"],
+    ["Branch", "Franchise", "Executive", "Follow-up", "Consolidation", "AMC", "Closures", "CSS", "NR", "Escalations", "Promise", "1:1 Percentage"],
     horizontal=True,
     key="report_view_choice",
     label_visibility="collapsed",
@@ -1288,13 +1288,13 @@ elif view_choice == "Promise":
     except Exception as exc:
         st.error(f"Promise Check is unavailable ({type(exc).__name__}: {exc})")
 
-elif view_choice == "Bulk Filter":
-    st.caption("Upload bulk data, add franchise names and see only their rows.")
+elif view_choice == "1:1 Percentage":
+    st.caption("Upload the 1:1 file to see 1 hr calling and same day closure, franchise-wise or executive-wise.")
     try:
-        from bulk_filter import render_bulk_filter
-        render_bulk_filter(st)
+        from one_to_one import render_one_to_one
+        render_one_to_one(st)
     except Exception as exc:
-        st.error(f"Bulk Filter is unavailable ({type(exc).__name__}: {exc})")
+        st.error(f"1:1 Percentage is unavailable ({type(exc).__name__}: {exc})")
 
 elif view_choice == "CSS":
     st.caption("Customers whose call was closed 0, 1 or 2 days ago (feedback link still live), franchise-wise, "
@@ -1355,7 +1355,7 @@ else:
 
 
 # Problem Finder add-on: button-triggered, read-only, isolated so it can never break the views above.
-if base_analysis is not None and view_choice not in ("Follow-up", "Consolidation", "AMC", "Closures", "CSS", "NR", "Escalations", "Promise", "Bulk Filter"):
+if base_analysis is not None and view_choice not in ("Follow-up", "Consolidation", "AMC", "Closures", "CSS", "NR", "Escalations", "Promise", "1:1 Percentage"):
     try:
         from problem_finder import render_problem_finder
         # Follow the open tab: branch, the selected franchise, or the selected executive.
@@ -1375,7 +1375,7 @@ if base_analysis is not None and view_choice not in ("Follow-up", "Consolidation
 
 # Closure Progress add-on: first Pending report = reference, later reports show closure improvement.
 # Read-only and isolated, so it can never break the views above.
-if base_analysis is not None and view_choice not in ("Follow-up", "Consolidation", "AMC", "Closures", "CSS", "NR", "Escalations", "Promise", "Bulk Filter"):
+if base_analysis is not None and view_choice not in ("Follow-up", "Consolidation", "AMC", "Closures", "CSS", "NR", "Escalations", "Promise", "1:1 Percentage"):
     try:
         from closure_progress import render_closure_progress
         # Follow the open tab: whole branch, the selected franchise, or the selected executive.
