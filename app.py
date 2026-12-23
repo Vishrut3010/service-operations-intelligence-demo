@@ -1303,6 +1303,12 @@ elif view_choice == "CSS":
         st.info(status_message or "Upload a Pending Calls report and a Soft Closure report above first.")
     else:
         try:
+            from css_feedback import render_css_feedback
+            render_css_feedback(st, base_analysis)     # feedback received today, franchise / executive-wise
+        except Exception as exc:
+            st.error(f"Feedback counts are unavailable ({type(exc).__name__}: {exc})")
+        st.divider()
+        try:
             from css_links import render_css_links
             render_css_links(st, base_analysis)
             import closure_progress as _cp_css
