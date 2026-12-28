@@ -1289,10 +1289,10 @@ elif view_choice == "Promise":
         st.error(f"Promise Check is unavailable ({type(exc).__name__}: {exc})")
 
 elif view_choice == "Bulk Filter":
-    st.caption("Upload bulk data, add franchise names and see only their rows.")
+    st.caption("Upload bulk data and see only the rows of chosen franchises or executives.")
     try:
         from bulk_filter import render_bulk_filter
-        render_bulk_filter(st)
+        render_bulk_filter(st, reports if uploaded else [])
     except Exception as exc:
         st.error(f"Bulk Filter is unavailable ({type(exc).__name__}: {exc})")
 
