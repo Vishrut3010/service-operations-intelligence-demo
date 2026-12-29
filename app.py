@@ -1297,7 +1297,7 @@ elif view_choice == "Bulk Filter":
         st.error(f"Bulk Filter is unavailable ({type(exc).__name__}: {exc})")
 
 elif view_choice == "CSS":
-    st.caption("Customers whose call was closed 0, 1 or 2 days ago (feedback link still live), franchise-wise, "
+    st.caption("Customers whose call was closed 0, 1 or 2 days ago (feedback link still live), franchise-wise or executive-wise, "
                "split into Installation and Service calls.")
     if base_analysis is None:
         st.info(status_message or "Upload a Pending Calls report and a Soft Closure report above first.")

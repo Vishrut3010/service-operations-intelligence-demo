@@ -7,10 +7,18 @@ import pandas as pd
 import service_ops_engine_v3 as E
 
 KINDS = ["Happy", "OK", "Not Happy"]
-GROUPS = {"Franchise": ["FrName", "Franchise Name"], "Executive": ["Branch Exe Name", "Service Executive Name"]}
+GROUPS = {"Franchise": ["FrName", "Franchise Name"], "Executive": ["Branch Exe Name", "Service Executive Name", "Branch Executive Name", "Executive Name"]}
 DETAIL = {"Ticket No": [], "Customer Name": ["Customer Name"], "Franchise": GROUPS["Franchise"],
           "Executive": GROUPS["Executive"], "Technician": ["Technician Name"], "Call Type": ["Call Type"],
           "Feedback": [], "Feedback Date": ["FeedBack Date", "Feedback Date"]}
+
+
+def executives(analysis, own, franchise) -> list:
+    """Executive per row: the report's own name, else the franchise's executive from the uploaded reports."""
+    from bulk_filter import executive_map
+    mapping, _ = executive_map(analysis.get("reports"))
+    blank = {"", "unassigned", "noexecutive", "na", "nan", "none", "unspecified"}
+    return [e if E.norm(e) not in blank else mapping.get(E.norm(f), "Not assigned") for e, f in zip(own, franchise)]
 
 
 def feedback_rows(analysis) -> pd.DataFrame:
@@ -27,6 +35,7 @@ def feedback_rows(analysis) -> pd.DataFrame:
         c = E.get_ticket_col(df) if label == "Ticket No" else (E.find_col(df, aliases) if aliases else None)
         out[label] = df[c].map(E.clean_text) if c else ""
     out["Feedback"] = fb.map({"HAPPY": "Happy", "OK": "OK", "NOT HAPPY": "Not Happy"}).fillna("Other")
+    out["Executive"] = executives(analysis, out["Executive"], out["Franchise"])
     for g in GROUPS:
         out[g] = out[g].replace("", "Unspecified")
     day = pd.Timestamp(analysis.get("analysis_date") or pd.Timestamp.today()).normalize()
