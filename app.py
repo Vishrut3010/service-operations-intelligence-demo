@@ -452,9 +452,13 @@ with st.form("upload_form"):
         type=["xlsx", "xls", "csv"],
         accept_multiple_files=True,
         label_visibility="collapsed",
+        key=f"report_files_{st.session_state.get('_uploader_round', 0)}",   # changes on "Clear saved files"
         help="Select several reports together, including hourly snapshots.",
     )
     st.form_submit_button("Load reports", type="primary", use_container_width=True)
+
+from saved_uploads import keep_uploads
+uploaded = keep_uploads(st, uploaded)   # restores the files after a page reload
 
 def read_csv_report(filename: str, data: bytes, order: int) -> dict:
     df = pd.read_csv(io.BytesIO(data), dtype=object)
@@ -1173,7 +1177,7 @@ _render_upload_time(upload_time_slot)
 
 view_choice = st.radio(
     "Report view",
-    ["Branch", "Franchise", "Executive", "Follow-up", "Consolidation", "AMC", "Closures", "CSS", "NR", "Escalations", "Promise", "Bulk Filter"],
+    ["Branch", "Franchise", "Executive", "Follow-up", "TAT", "AMC", "Closures", "CSS", "NR", "Escalations", "Bulk Filter"],
     horizontal=True,
     key="report_view_choice",
     label_visibility="collapsed",
@@ -1236,16 +1240,18 @@ elif view_choice == "Follow-up":
         except Exception as exc:
             st.error(f"Pending Follow-up is unavailable ({type(exc).__name__}: {exc})")
 
-elif view_choice == "Consolidation":
-    st.caption("Upload all franchise pending sheets to get one Excel with a tab for each remark category.")
-    try:
-        from pending_consolidation import render_pending_consolidation
-        render_pending_consolidation(st)
-        if base_analysis is not None:
-            import closure_progress as _cp_cons
-            _cp_cons.resolve_baseline(base_analysis)   # keeps the day's reference saving as before
-    except Exception as exc:
-        st.error(f"Franchise Consolidation is unavailable ({type(exc).__name__}: {exc})")
+elif view_choice == "TAT":
+    st.caption("Turnaround time from call booking to closure, franchise-wise and executive-wise.")
+    if base_analysis is None:
+        st.info(status_message or "Upload a Pending Calls report and a Soft Closure report above first.")
+    else:
+        try:
+            from tat import render_tat
+            render_tat(st, base_analysis)
+            import closure_progress as _cp_tat
+            _cp_tat.resolve_baseline(base_analysis)   # keeps the day's reference saving as before
+        except Exception as exc:
+            st.error(f"TAT is unavailable ({type(exc).__name__}: {exc})")
 
 elif view_choice == "AMC":
     st.caption("Upload the service-contract export, select your franchises and get their AMC details.")
@@ -1278,15 +1284,6 @@ elif view_choice == "Escalations":
             render_escalation_calls(st, base_analysis)
         except Exception as exc:
             st.error(f"Escalations is unavailable ({type(exc).__name__}: {exc})")
-
-elif view_choice == "Promise":
-    st.caption("Upload yesterday's and today's remarks sheets to see the calls that were promised to close "
-               "(cancel, on field, will close ...) but are still pending.")
-    try:
-        from promise_check import render_promise_check
-        render_promise_check(st)
-    except Exception as exc:
-        st.error(f"Promise Check is unavailable ({type(exc).__name__}: {exc})")
 
 elif view_choice == "Bulk Filter":
     st.caption("Upload bulk data and see only the rows of chosen franchises or executives.")
@@ -1361,7 +1358,7 @@ else:
 
 
 # Problem Finder add-on: button-triggered, read-only, isolated so it can never break the views above.
-if base_analysis is not None and view_choice not in ("Follow-up", "Consolidation", "AMC", "Closures", "CSS", "NR", "Escalations", "Promise", "Bulk Filter"):
+if base_analysis is not None and view_choice not in ("Follow-up", "TAT", "AMC", "Closures", "CSS", "NR", "Escalations", "Bulk Filter"):
     try:
         from problem_finder import render_problem_finder
         # Follow the open tab: branch, the selected franchise, or the selected executive.
@@ -1381,7 +1378,7 @@ if base_analysis is not None and view_choice not in ("Follow-up", "Consolidation
 
 # Closure Progress add-on: first Pending report = reference, later reports show closure improvement.
 # Read-only and isolated, so it can never break the views above.
-if base_analysis is not None and view_choice not in ("Follow-up", "Consolidation", "AMC", "Closures", "CSS", "NR", "Escalations", "Promise", "Bulk Filter"):
+if base_analysis is not None and view_choice not in ("Follow-up", "TAT", "AMC", "Closures", "CSS", "NR", "Escalations", "Bulk Filter"):
     try:
         from closure_progress import render_closure_progress
         # Follow the open tab: whole branch, the selected franchise, or the selected executive.
