@@ -10,7 +10,7 @@ from datetime import datetime
 import pandas as pd
 
 from amc_details import sheet_name
-from pending_consolidation import _write
+from service_ops_engine_v3 import _write
 from service_ops_engine_v3 import EXECUTIVE_COLUMN_ALIASES, FRANCHISE_ALIASES, clean_text, find_col, norm
 
 FILE_COL = "Source file"

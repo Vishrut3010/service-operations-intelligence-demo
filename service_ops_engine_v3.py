@@ -4067,3 +4067,29 @@ def _make_branch_summary_png_impl(analysis: Dict[str, Any], show_coverage: bool 
 def excluded_label() -> str:
     from service_ops_engine_v3 import excluded_call_type_label
     return excluded_call_type_label()
+
+
+# ---------------------------------------------------------------- shared Excel sheet style (used by the tabs' downloads)
+from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+
+_HEAD_FILL = PatternFill("solid", fgColor="000000")
+_HEAD_LINE = Side(style="thin", color="000000")
+
+
+def _write(ws, headers, rows, widths, total_last=False):
+    ws.append(headers)
+    for row in rows:
+        ws.append(row)
+    for line in ws.iter_rows():
+        dark = line[0].row == 1 or (total_last and line[0].row == ws.max_row)
+        for cell in line:
+            if isinstance(cell.value, str):
+                cell.data_type = "s"          # typed text is never run as a formula
+            cell.border = Border(left=_HEAD_LINE, right=_HEAD_LINE, top=_HEAD_LINE, bottom=_HEAD_LINE)
+            cell.font = Font(name="Arial", bold=dark, color="FFFFFF" if dark else "000000")
+            cell.alignment = Alignment(vertical="top", wrap_text=True)
+            if dark:
+                cell.fill = _HEAD_FILL
+    for i, width in enumerate(widths):
+        ws.column_dimensions[ws.cell(1, i + 1).column_letter].width = width
+    ws.freeze_panes = "B2"

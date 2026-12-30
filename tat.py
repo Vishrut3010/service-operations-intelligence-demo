@@ -9,7 +9,7 @@ import pandas as pd
 
 import service_ops_engine_v3 as E
 from css_links import KINDS, STILL_OPEN
-from pending_consolidation import _write
+from service_ops_engine_v3 import _write
 
 STANDARD = {"Installation": 24, "Service": 48}                  # company standard, hours
 HOUR_SLOTS = {"Installation": [("Within 12 hours", 12), ("12 to 24 hours", 24), ("More than 24 hours", None)],

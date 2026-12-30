@@ -11,7 +11,7 @@ from typing import Any, Dict
 import pandas as pd
 
 import service_ops_engine_v3 as E
-from pending_consolidation import _write
+from service_ops_engine_v3 import _write
 
 KINDS = ["Installation", "Service"]
 DOP_ALIASES = ["DOP", "D.O.P", "Date of Purchase", "Purchase Date", "DOP Date", "Invoice Date"]

@@ -280,7 +280,7 @@ def heat_fills(table: pd.DataFrame) -> List[List[Optional[str]]]:
 def to_excel(table: pd.DataFrame, frame: pd.DataFrame, labels: Dict[str, str], day, source: str) -> bytes:
     from openpyxl import Workbook
     from openpyxl.styles import Alignment, PatternFill
-    from pending_consolidation import _write          # same look as the other workbooks
+    from service_ops_engine_v3 import _write          # same look as the other workbooks
 
     wb = Workbook()
     ws = wb.active
