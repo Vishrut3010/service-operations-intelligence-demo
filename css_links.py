@@ -199,31 +199,36 @@ def render_css_links(st, base_analysis) -> None:
     if frame.empty:
         st.info("No closed Installation or Service calls to show.")
         return
-    by = st.radio("View by", ["Franchise", "Executive"], horizontal=True, key="css_by")
-    many = "franchises" if by == "Franchise" else "executives"
-    options = sorted(frame[by].unique(), key=str.casefold)
-    chosen = st.multiselect(f"Select {many} (leave empty for all)", options, key=f"css_{many}")
-    view = frame[frame[by].isin(chosen)] if chosen else frame
+    view_by = st.radio("View by", ["Franchise", "Executive"], horizontal=True, key="css_by")
+    full = full_month["frame"] if res["has_feedback"] else None   # ALL closures from the 1st of the month
+    executive = ""
+    if view_by == "Executive":                       # keep only the chosen executive's franchises
+        names = set(frame["Executive"]) | (set(full["Executive"]) if full is not None else set())
+        executive = st.selectbox("Select executive", sorted(names, key=str.casefold), key="css_executive")
+        frame = frame[frame["Executive"] == executive]
+        full = full[full["Executive"] == executive] if full is not None else None
+    options = sorted(frame["Franchise"].unique(), key=str.casefold)
+    chosen = st.multiselect("Select franchises (leave empty for all)", options, key=f"css_franchises{executive}")
+    view = frame[frame["Franchise"].isin(chosen)] if chosen else frame
     coverage = None
     if res["has_feedback"]:
-        full = full_month["frame"]                # coverage: ALL closures from the 1st of the month to the last closure
-        coverage = coverage_table(full[full[by].isin(chosen)] if chosen else full, by)
-        st.markdown(f"**Feedback coverage by {by.lower()} · {full_month['month_start']:%d %b} to {full_month['month_end']:%d %b %Y}** "
+        coverage = coverage_table(full[full["Franchise"].isin(chosen)] if chosen else full)
+        st.markdown(f"**Feedback coverage by franchise · {full_month['month_start']:%d %b} to {full_month['month_end']:%d %b %Y}** "
                     "(customers who gave feedback ÷ customers closed in the month)")
         from css_feedback import clicked
         st.caption("Click any number to see the customers behind it.")
-        cell = clicked(st, coverage, "css_cov_table" if by == "Franchise" else "css_cov_table_exec", by,
+        cell = clicked(st, coverage, f"css_cov_table{executive}", "Franchise",
                        column_config={"Coverage %": st.column_config.ProgressColumn(
                            "Coverage %", min_value=0, max_value=100, format="%.1f%%")})
         if cell and cell[0] < len(coverage):
-            part = coverage_pick(full, coverage, cell[0], cell[1], by)
-            st.markdown(f"**{coverage.iloc[cell[0]][by]} · {cell[1]} ({len(part)})**")
-            st.dataframe(_shown(part.assign(**{"Days Since Closure": part["Days Since Closure"]}), by).assign(
+            part = coverage_pick(full, coverage, cell[0], cell[1])
+            st.markdown(f"**{coverage.iloc[cell[0]]['Franchise']} · {cell[1]} ({len(part)})**")
+            st.dataframe(_shown(part.assign(**{"Days Since Closure": part["Days Since Closure"]})).assign(
                 **{"Days Since Closure": part["Days Since Closure"].map(lambda d: AGES.get(d, f"{d} days"))}),
                 hide_index=True, use_container_width=True, height=min(40 + 35 * len(part), 600))
         st.markdown("**Closed customers by age**")
-    st.dataframe(summary_table(view, by), hide_index=True, use_container_width=True)
-    if chosen:
+    st.dataframe(summary_table(view), hide_index=True, use_container_width=True)
+    if chosen or executive:
         tabs = st.tabs([f"Installation ({int((view['Call Type'] == 'Installation').sum())})",
                         f"Service ({int((view['Call Type'] == 'Service').sum())})"])
         for tab, kind in zip(tabs, KINDS.values()):
@@ -232,10 +237,10 @@ def render_css_links(st, base_analysis) -> None:
                 if part.empty:
                     st.info(f"No {kind.lower()} calls closed in the last 3 days.")
                 else:
-                    st.dataframe(_shown(part, by), hide_index=True, use_container_width=True,
+                    st.dataframe(_shown(part), hide_index=True, use_container_width=True,
                                  height=min(40 + 35 * len(part), 600))
     else:
-        st.caption(f"Select one or more {many} to see their customers.")
-    st.download_button("↓  Download CSS feedback list (Excel)", data=to_excel(view, coverage, by),
+        st.caption("Select one or more franchises to see their customers.")
+    st.download_button("↓  Download CSS feedback list (Excel)", data=to_excel(view, coverage),
                        file_name=f"css_feedback_links_{datetime.now():%Y-%m-%d}.xlsx",
                        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", key="css_download")

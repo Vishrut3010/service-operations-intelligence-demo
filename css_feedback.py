@@ -93,13 +93,17 @@ def render_css_feedback(st, base_analysis) -> None:
     a.metric(f"Feedback received today ({day:%d %b})", int(rows["Today"].sum()))
     b.metric("Feedback received (all in report)", len(rows))
     st.markdown("**Feedback received** · click any number to see its tickets")
-    for tab, by in zip(st.tabs(["Franchise-wise", "Executive-wise"]), GROUPS):
+    for tab, view_by in zip(st.tabs(["Franchise-wise", "Executive-wise"]), GROUPS):
         with tab:
-            table = count_table(rows, by)
-            cell = clicked(st, table, f"fb_table_{by}", by)
+            data, key = rows, "fb_table_Franchise"
+            if view_by == "Executive":                  # one executive's own franchises only
+                name = st.selectbox("Select executive", sorted(rows["Executive"].unique(), key=str.casefold), key="fb_exec")
+                data, key = rows[rows["Executive"] == name], f"fb_table_exec_{name}"
+            table = count_table(data, "Franchise")
+            cell = clicked(st, table, key, "Franchise")
             if cell and cell[0] < len(table):
                 row, column = cell
-                part = pick(rows, table, by, row, column)
-                st.markdown(f"**{table.iloc[row][by]} · {column if column in KINDS + ['Today'] else 'All feedback'} "
+                part = pick(data, table, "Franchise", row, column)
+                st.markdown(f"**{table.iloc[row]['Franchise']} · {column if column in KINDS + ['Today'] else 'All feedback'} "
                             f"({len(part)})**")
                 st.dataframe(part.drop(columns="Today"), hide_index=True, use_container_width=True)
